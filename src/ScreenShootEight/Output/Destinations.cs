@@ -1,0 +1,152 @@
+using System.Diagnostics;
+using ScreenShootEight.App;
+using ScreenShootEight.Capture;
+using ScreenShootEight.Localization;
+using ScreenShootEight.Native;
+using ScreenShootEight.Settings;
+
+namespace ScreenShootEight.Output;
+
+/// <summary>Una destinazione della cattura: identificativo usato nelle impostazioni, lettera rapida nel Picker e azione.</summary>
+internal sealed record Destination(string Id, char Shortcut, Func<CaptureResult, AppController, Task> Export)
+{
+    public string Name => L.T("dest." + Id);
+}
+
+internal static class Destinations
+{
+    public static readonly Destination[] All =
+    [
+        new("Editor", 'E', (c, app) => { app.OpenEditor(new Bitmap(c.Image), c.Title, c.FilePath); return Task.CompletedTask; }),
+        new("File", 'S', async (c, app) => { await SaveToFolderAsync(c, app); }),
+        new("SaveAs", 'N', async (c, app) => { await SaveAsAsync(c.Image, DefaultName(c, app.Settings), app, null); }),
+        new("Clipboard", 'C', (c, app) => { CopyImage(c.Image, app); return Task.CompletedTask; }),
+        new("Ocr", 'T', (c, app) => app.RecognizeTextAsync(c.Image)),
+    ];
+
+    public static Destination? Find(string id) =>
+        All.FirstOrDefault(d => d.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Esegue in sequenza le destinazioni configurate; "Picker" fa scegliere all'utente.</summary>
+    public static async Task DeliverAsync(CaptureResult capture, IEnumerable<string> ids, AppController app)
+    {
+        foreach (string id in ids)
+        {
+            try
+            {
+                var destination = id.Equals("Picker", StringComparison.OrdinalIgnoreCase) ? await PickAsync() : Find(id);
+                if (destination is not null) await destination.Export(capture, app);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Destinazione fallita: " + id, ex);
+                app.Tray.ShowBalloon(L.T("dest.failed"), ex.Message, error: true);
+            }
+        }
+    }
+
+    /// <summary>Menu a comparsa accanto al cursore con tutte le destinazioni e la loro lettera.</summary>
+    private static Task<Destination?> PickAsync()
+    {
+        var completion = new TaskCompletionSource<Destination?>();
+        var menu = new ContextMenuStrip { ShowImageMargin = false };
+        Destination? chosen = null;
+        foreach (var destination in All)
+        {
+            var item = new ToolStripMenuItem($"&{destination.Shortcut}   {destination.Name}");
+            item.Click += (_, _) => chosen = destination;
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem(L.T("dest.cancel")));
+        menu.Closed += (_, _) =>
+        {
+            // Closed arriva prima di Click: il risultato si legge dopo che il clic è stato elaborato
+            menu.BeginInvoke(() =>
+            {
+                completion.TrySetResult(chosen);
+                menu.Dispose();
+            });
+        };
+        User32.SetForegroundWindow(menu.Handle);
+        menu.Show(Cursor.Position);
+        return completion.Task;
+    }
+
+    private static string DefaultName(CaptureResult c, AppSettings s) =>
+        FileNameTemplate.Expand(s.FileNameTemplate, new FileNameContext(c.Time, c.Title, c.Process, c.Image.Width, c.Image.Height, s.Counter));
+
+    /// <summary>Salva senza chiedere, nella cartella e con il nome delle impostazioni. La codifica avviene fuori dal thread dell'interfaccia.</summary>
+    public static async Task<string?> SaveToFolderAsync(CaptureResult capture, AppController app)
+    {
+        var s = app.Settings;
+        string path = Path.Combine(s.EffectiveOutputFolder, DefaultName(capture, s) + "." + ImageWriter.NormalizeFormat(s.Format));
+        if (File.Exists(path))
+        {
+            if (s.FileExists == "Number") path = FileNameTemplate.NextFreePath(path);
+            else if (s.FileExists == "Ask" &&
+                     MessageBox.Show(L.T("file.overwrite", path), "ScreenShootEight", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            {
+                return await SaveAsAsync(capture.Image, DefaultName(capture, s), app, capture);
+            }
+        }
+
+        if (FileNameTemplate.UsesCounter(s.FileNameTemplate))
+        {
+            s.Counter++;
+            s.Save();
+        }
+
+        using var copy = new Bitmap(capture.Image);
+        int quality = s.JpegQuality;
+        await Task.Run(() => ImageWriter.Save(copy, path, quality));
+        capture.FilePath = path;
+        AfterSave(path, app);
+        return path;
+    }
+
+    /// <summary>Dialogo "Salva con nome"; restituisce il percorso o null se annullato.</summary>
+    public static async Task<string?> SaveAsAsync(Bitmap image, string suggestedName, AppController app, CaptureResult? capture)
+    {
+        var s = app.Settings;
+        string format = ImageWriter.NormalizeFormat(s.Format);
+        using var dialog = new SaveFileDialog
+        {
+            Filter = ImageWriter.SaveFilter,
+            FilterIndex = Array.IndexOf(ImageWriter.Formats, format) + 1,
+            FileName = Path.GetFileName(suggestedName),
+            InitialDirectory = Directory.Exists(s.EffectiveOutputFolder) ? s.EffectiveOutputFolder : "",
+            AddExtension = true,
+            DefaultExt = format,
+            OverwritePrompt = true,
+        };
+        if (dialog.ShowDialog() != DialogResult.OK) return null;
+
+        string path = dialog.FileName;
+        using var copy = new Bitmap(image);
+        int quality = s.JpegQuality;
+        await Task.Run(() => ImageWriter.Save(copy, path, quality));
+        if (capture is not null) capture.FilePath = path;
+        AfterSave(path, app);
+        return path;
+    }
+
+    private static void AfterSave(string path, AppController app)
+    {
+        Log.Info("Salvato " + path);
+        if (app.Settings.CopyPathToClipboard) Clipboard.SetText(path);
+        app.Tray.ShowBalloon(L.T("file.saved"), path, () => ShowInExplorer(path));
+    }
+
+    public static void CopyImage(Bitmap image, AppController app)
+    {
+        ImageWriter.CopyToClipboard(image);
+        Log.Info($"Copiato negli appunti {image.Width}x{image.Height}");
+    }
+
+    public static void ShowInExplorer(string path)
+    {
+        if (!File.Exists(path)) return;
+        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+    }
+}

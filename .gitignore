@@ -1,0 +1,6 @@
+bin/
+obj/
+.vs/
+*.user
+# Codice di riferimento di terzi (GPLv3): serve solo per capire i comportamenti, non va ripubblicato
+greenshot-main/
