@@ -217,6 +217,19 @@
   "settings.hotkeys": "Hotkeys",
   "settings.output": "Output",
   "settings.ocr": "OCR",
+  "settings.about": "About",
+  "about.tagline": "Screen capture, annotations and OCR for Windows.",
+  "about.version": "Version",
+  "about.author": "Author",
+  "about.email": "Email",
+  "about.github": "GitHub",
+  "about.releases": "Updates",
+  "about.releasesLink": "Release notes and downloads",
+  "about.checkUpdates": "Check for updates",
+  "about.checking": "Checking…",
+  "about.upToDate": "You have the latest version.",
+  "about.newVersion": "Version {0} is available: the install prompt appears from the tray icon, or download it from the releases page.",
+  "about.checkFailed": "Check failed: please verify your connection.",
   "settings.language": "Language",
   "settings.autostart": "Start with Windows",
   "settings.trayDoubleClick": "Double-click on the icon",
@@ -251,5 +264,6 @@
   "update.title": "SnapEight update",
   "update.available": "Version {0} is available. Click here to download and install it.",
   "update.downloading": "Downloading the update…",
-  "update.failed": "Update failed: {0}"
+  "update.failed": "Update failed: {0}",
+  "settings.save": "Save"
 }

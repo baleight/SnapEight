@@ -217,6 +217,19 @@
   "settings.hotkeys": "Tasti rapidi",
   "settings.output": "Output",
   "settings.ocr": "OCR",
+  "settings.about": "Informazioni",
+  "about.tagline": "Cattura schermo, annotazioni e OCR per Windows.",
+  "about.version": "Versione",
+  "about.author": "Autore",
+  "about.email": "Email",
+  "about.github": "GitHub",
+  "about.releases": "Aggiornamenti",
+  "about.releasesLink": "Note di rilascio e download",
+  "about.checkUpdates": "Cerca aggiornamenti",
+  "about.checking": "Controllo in corso…",
+  "about.upToDate": "Hai già l'ultima versione.",
+  "about.newVersion": "Nuova versione {0} disponibile: l'avviso per installarla compare dall'icona nel tray, oppure scaricala dalle release.",
+  "about.checkFailed": "Controllo non riuscito: verifica la connessione.",
   "settings.language": "Lingua",
   "settings.autostart": "Avvia con Windows",
   "settings.trayDoubleClick": "Doppio clic sull'icona",
@@ -251,5 +264,6 @@
   "update.title": "Aggiornamento di SnapEight",
   "update.available": "Nuova versione {0} disponibile. Clicca qui per scaricarla e installarla.",
   "update.downloading": "Scarico l'aggiornamento…",
-  "update.failed": "Aggiornamento non riuscito: {0}"
+  "update.failed": "Aggiornamento non riuscito: {0}",
+  "settings.save": "Salva"
 }

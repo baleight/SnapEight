@@ -273,29 +273,46 @@ internal sealed class AppController : ApplicationContext
 
     private void ShowSettings()
     {
-        if (_settingsOpen) return;
-        _settingsOpen = true;
-        // Le hotkey si sospendono: altrimenti premere Stamp nella casella avvierebbe una cattura
-        _hotkeys.Clear();
+        if (!BeginSettingsEdit()) return;
         try
         {
             using var form = new SettingsForm(Settings, _tray.AppIcon);
-            if (form.ShowDialog() != DialogResult.OK) return;
-            form.ApplyChanges();
+            if (form.ShowDialog() == DialogResult.OK) EndSettingsEdit(form.Panel);
+        }
+        finally
+        {
+            EndSettingsEdit(null);
+        }
+    }
+
+    /// <summary>Inizia a modificare le impostazioni (finestra o pannello dello storico); false se è già in corso.</summary>
+    public bool BeginSettingsEdit()
+    {
+        if (_settingsOpen) return false;
+        _settingsOpen = true;
+        // Le hotkey si sospendono: altrimenti premere Stamp nella casella avvierebbe una cattura
+        _hotkeys.Clear();
+        return true;
+    }
+
+    /// <summary>Conclude la modifica: con un pannello salva le impostazioni, con null le scarta. Chiamarla due volte non fa nulla.</summary>
+    public void EndSettingsEdit(SettingsPanel? save)
+    {
+        if (!_settingsOpen) return;
+        _settingsOpen = false;
+        if (save is not null)
+        {
+            save.ApplyChanges();
             Settings.Save();
             if (L.Language != Settings.Language) L.Load(Settings.Language);
             _tray.Rebuild();
         }
-        finally
+        var failed = RegisterHotkeys(notify: false);
+        if (failed.Count > 0)
         {
-            _settingsOpen = false;
-            var failed = RegisterHotkeys(notify: false);
-            if (failed.Count > 0)
-            {
-                MessageBox.Show(L.T("hotkey.failed", string.Join(", ", failed)), "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            _trimTimer.Start();
+            MessageBox.Show(L.T("hotkey.failed", string.Join(", ", failed)), "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+        _trimTimer.Start();
     }
 
     /// <summary>

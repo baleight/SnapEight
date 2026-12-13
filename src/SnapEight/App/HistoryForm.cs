@@ -5,6 +5,7 @@ using Microsoft.VisualBasic.FileIO;
 using SnapEight.Editor;
 using SnapEight.Localization;
 using SnapEight.Output;
+using SnapEight.Settings;
 
 namespace SnapEight.App;
 
@@ -50,6 +51,9 @@ internal sealed class HistoryForm : Form
     private int _slideFrom, _slideTo;
     /// <summary>Vero mentre è aperta una finestra di dialogo: il pannello non si chiude perdendo il fuoco.</summary>
     private bool _busy;
+    /// <summary>Pagina delle impostazioni dentro il pannello (al posto della lista).</summary>
+    private readonly Panel _settingsHost = new() { Dock = DockStyle.Fill, Visible = false };
+    private SettingsPanel? _settingsPanel;
 
     public HistoryForm(AppController app)
     {
@@ -89,6 +93,7 @@ internal sealed class HistoryForm : Form
         BuildMenu();
         _status.Items.Add(_statusText);
 
+        Controls.Add(_settingsHost);
         Controls.Add(_list);
         Controls.Add(_top);
         Controls.Add(_status);
@@ -130,7 +135,56 @@ internal sealed class HistoryForm : Form
     protected override void OnDeactivate(EventArgs e)
     {
         base.OnDeactivate(e);
-        if (!_busy && !IsDisposed && Visible) Close();
+        // Con le impostazioni aperte il pannello resta: si esce con Salva o Annulla
+        if (!_busy && _settingsPanel is null && !IsDisposed && Visible) Close();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (_settingsPanel is not null) CloseSettingsPage(save: false);
+    }
+
+    // ---- impostazioni dentro il pannello ------------------------------------------------------
+
+    /// <summary>Sostituisce lista e barra con le schede delle impostazioni e i tasti Salva e Annulla.</summary>
+    private void ShowSettingsPage()
+    {
+        if (_settingsPanel is not null || !_app.BeginSettingsEdit()) return;
+        _settingsPanel = new SettingsPanel(_app.Settings);
+
+        var title = new Label { Text = L.T("settings.title"), Dock = DockStyle.Top, AutoSize = false, Height = 34 * DeviceDpi / 96,
+            TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10 * DeviceDpi / 96, 0, 0, 0), Font = new Font(Font, FontStyle.Bold) };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
+        var cancel = new Button { Text = L.T("dialog.cancel"), AutoSize = true };
+        var save = new Button { Text = L.T("settings.save"), AutoSize = true };
+        cancel.Click += (_, _) => CloseSettingsPage(save: false);
+        save.Click += (_, _) => CloseSettingsPage(save: true);
+        buttons.Controls.Add(cancel);
+        buttons.Controls.Add(save);
+
+        _settingsHost.Controls.Add(_settingsPanel);
+        _settingsHost.Controls.Add(title);
+        _settingsHost.Controls.Add(buttons);
+        _top.Visible = _list.Visible = _status.Visible = false;
+        _settingsHost.Visible = true;
+    }
+
+    private void CloseSettingsPage(bool save)
+    {
+        var panel = _settingsPanel;
+        if (panel is null) return;
+        _settingsPanel = null;
+        string language = L.Language;
+        _app.EndSettingsEdit(save ? panel : null);
+
+        _settingsHost.Visible = false;
+        foreach (Control c in _settingsHost.Controls.Cast<Control>().ToList()) c.Dispose();
+        _settingsHost.Controls.Clear();
+        _top.Visible = _list.Visible = _status.Visible = true;
+        // Se è cambiata la lingua i testi del pannello sono vecchi: si riapre da capo
+        if (!IsDisposed && !Disposing && language != L.Language) Close();
+        else Activate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -167,7 +221,7 @@ internal sealed class HistoryForm : Form
         var ink = SystemColors.ControlText;
         AddButton("history.openFolder", GlyphFolder, () => _app.Execute(AppCommand.OpenFolder));
         AddButton("history.refresh", GlyphRefresh, Reload, "F5");
-        AddButton("history.settings", GlyphSettings, () => _app.Execute(AppCommand.Settings));
+        AddButton("history.settings", GlyphSettings, ShowSettingsPage);
         // Gli elementi allineati a destra si dispongono da destra verso sinistra
         AddButton("history.exit", GlyphExit, () => _app.Execute(AppCommand.Exit)).Alignment = ToolStripItemAlignment.Right;
         AddButton("history.close", GlyphClose, Close, "Esc").Alignment = ToolStripItemAlignment.Right;
@@ -465,6 +519,12 @@ internal sealed class HistoryForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        // Nelle impostazioni Canc e Invio servono ai campi: qui vale solo Esc
+        if (_settingsPanel is not null)
+        {
+            if (keyData == Keys.Escape) { CloseSettingsPage(save: false); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
         switch (keyData)
         {
             case Keys.Escape: Close(); return true;

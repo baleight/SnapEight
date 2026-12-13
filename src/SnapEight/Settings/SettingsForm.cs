@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SnapEight.App;
 using SnapEight.Localization;
 using SnapEight.Ocr;
@@ -5,21 +6,13 @@ using SnapEight.Output;
 
 namespace SnapEight.Settings;
 
-/// <summary>Finestra delle impostazioni: poche schede, costruite in codice. Le modifiche valgono solo dopo OK.</summary>
+/// <summary>Finestra delle impostazioni (aperta da tray e da riga di comando): il pannello più OK e Annulla.</summary>
 internal sealed class SettingsForm : Form
 {
-    private static readonly string[] DestinationIds = ["Picker", "Editor", "File", "SaveAs", "Clipboard"];
-    private static readonly string[] FileExistsIds = ["Number", "Overwrite", "Ask"];
-    private static readonly string[] DoubleClickIds = ["OpenFolder", "Region", "Settings"];
-
-    private readonly AppSettings _settings;
-    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
-    private readonly List<Action> _apply = [];
-    private TableLayoutPanel _page = null!;
+    public SettingsPanel Panel { get; }
 
     public SettingsForm(AppSettings settings, Icon icon)
     {
-        _settings = settings;
         Text = L.T("settings.title");
         Icon = icon;
         Font = SystemFonts.MessageBoxFont;
@@ -31,21 +24,44 @@ internal sealed class SettingsForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(540, 400);
 
-        BuildGeneral();
-        BuildCapture();
-        BuildHotkeys();
-        BuildOutput();
-        BuildOcr();
-
+        Panel = new SettingsPanel(settings);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
         var cancel = new Button { Text = L.T("dialog.cancel"), DialogResult = DialogResult.Cancel, AutoSize = true };
         var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(ok);
-        Controls.Add(_tabs);
+        Controls.Add(Panel);
         Controls.Add(buttons);
         AcceptButton = ok;
         CancelButton = cancel;
+    }
+}
+
+/// <summary>Le schede delle impostazioni, costruite in codice: si usano nella finestra e dentro il pannello dello storico.
+/// Le modifiche valgono solo dopo <see cref="ApplyChanges"/>.</summary>
+internal sealed class SettingsPanel : UserControl
+{
+    private static readonly string[] DestinationIds = ["Picker", "Editor", "File", "SaveAs", "Clipboard"];
+    private static readonly string[] FileExistsIds = ["Number", "Overwrite", "Ask"];
+    private static readonly string[] DoubleClickIds = ["OpenFolder", "Region", "Settings"];
+
+    private readonly AppSettings _settings;
+    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, Multiline = true };
+    private readonly List<Action> _apply = [];
+    private TableLayoutPanel _page = null!;
+
+    public SettingsPanel(AppSettings settings)
+    {
+        _settings = settings;
+        Dock = DockStyle.Fill;
+
+        BuildGeneral();
+        BuildCapture();
+        BuildHotkeys();
+        BuildOutput();
+        BuildOcr();
+        BuildAbout();
+        Controls.Add(_tabs);
     }
 
     /// <summary>Copia i valori dei controlli nelle impostazioni (da chiamare dopo OK).</summary>
@@ -88,7 +104,7 @@ internal sealed class SettingsForm : Form
 
     private void AddChoice(string labelKey, string[] ids, string[] names, string value, Action<string> apply)
     {
-        var combo = AddRow(labelKey, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 240 });
+        var combo = AddRow(labelKey, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 190 });
         combo.Items.AddRange(names);
         combo.SelectedIndex = Math.Max(0, Array.FindIndex(ids, id => id.Equals(value, StringComparison.OrdinalIgnoreCase)));
         _apply.Add(() => apply(ids[combo.SelectedIndex]));
@@ -108,7 +124,7 @@ internal sealed class SettingsForm : Form
     }
 
     private void AddNote(string key) =>
-        AddRow("", new Label { Text = L.T(key), AutoSize = true, MaximumSize = new Size(480, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 6, 3, 6) });
+        AddRow("", new Label { Text = L.T(key), AutoSize = true, MaximumSize = new Size(320, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 6, 3, 6) });
 
     private void BuildGeneral()
     {
@@ -126,7 +142,7 @@ internal sealed class SettingsForm : Form
             _settings.TrayDoubleClick, v => _settings.TrayDoubleClick = v);
         AddCheck("settings.editorFit", _settings.EditorFitWindowToImage, v => _settings.EditorFitWindowToImage = v);
         AddNote(_settings.Portable ? "settings.portableNote" : "settings.fileNote");
-        AddRow("", new Label { Text = _settings.FilePath, AutoSize = true, MaximumSize = new Size(480, 0), ForeColor = SystemColors.GrayText });
+        AddRow("", new Label { Text = _settings.FilePath, AutoSize = true, MaximumSize = new Size(320, 0), ForeColor = SystemColors.GrayText });
     }
 
     private void BuildCapture()
@@ -153,7 +169,7 @@ internal sealed class SettingsForm : Form
             AddHotkey("tray.lastRegion", _settings.HotkeyLastRegion, v => _settings.HotkeyLastRegion = v),
             AddHotkey("tray.text", _settings.HotkeyOcr, v => _settings.HotkeyOcr = v),
         };
-        var warning = AddRow("", new Label { AutoSize = true, MaximumSize = new Size(480, 0), ForeColor = Color.Firebrick, Margin = new Padding(3, 6, 3, 6) });
+        var warning = AddRow("", new Label { AutoSize = true, MaximumSize = new Size(320, 0), ForeColor = Color.Firebrick, Margin = new Padding(3, 6, 3, 6) });
         void Check()
         {
             var duplicate = boxes.Where(b => b.Text.Length > 0).GroupBy(b => b.Text).FirstOrDefault(g => g.Count() > 1);
@@ -166,7 +182,7 @@ internal sealed class SettingsForm : Form
     /// <summary>Casella che registra la combinazione premuta; Canc o Backspace la svuotano.</summary>
     private TextBox AddHotkey(string labelKey, string value, Action<string> apply)
     {
-        var box = AddRow(labelKey, new TextBox { ReadOnly = true, Width = 220, BackColor = SystemColors.Window, Tag = Hotkey.Parse(value).ToString() });
+        var box = AddRow(labelKey, new TextBox { ReadOnly = true, Width = 180, BackColor = SystemColors.Window, Tag = Hotkey.Parse(value).ToString() });
         box.Text = Hotkey.Parse(value).ToDisplay(L.Language);
 
         void Set(Hotkey hotkey)
@@ -192,7 +208,7 @@ internal sealed class SettingsForm : Form
     private void BuildOutput()
     {
         NewPage("settings.output");
-        var destinations = AddRow("settings.destinations", new CheckedListBox { CheckOnClick = true, IntegralHeight = false, Height = 104, Width = 300 });
+        var destinations = AddRow("settings.destinations", new CheckedListBox { CheckOnClick = true, IntegralHeight = false, Height = 104, Width = 210 });
         foreach (string id in DestinationIds)
         {
             destinations.Items.Add(id == "Picker" ? L.T("settings.picker") : L.T("dest." + id), _settings.Destinations.Contains(id, StringComparer.OrdinalIgnoreCase));
@@ -225,7 +241,7 @@ internal sealed class SettingsForm : Form
             var context = new FileNameContext(DateTime.Now, L.T("settings.sampleTitle"), "app", 1280, 720, _settings.Counter);
             preview.Text = FileNameTemplate.Expand(template.Text, context) + ".png   ·   {yyyy} {MM} {dd} {HH} {mm} {ss} {title} {process} {num:000} {user} {machine} {w} {h}";
         }
-        preview.MaximumSize = new Size(490, 0);
+        preview.MaximumSize = new Size(320, 0);
         template.TextChanged += (_, _) => UpdatePreview();
         UpdatePreview();
 
@@ -244,5 +260,52 @@ internal sealed class SettingsForm : Form
         string[] names = [L.T("settings.ocrAuto"), .. languages.Select(l => $"{l.Name} ({l.Tag})")];
         AddChoice("settings.ocrLanguage", ids, names, _settings.OcrLanguage, v => _settings.OcrLanguage = v);
         AddNote(languages.Count == 0 ? "ocr.noLanguage" : "settings.ocrNote");
+    }
+
+    private const string AuthorEmail = "baleight2@gmail.com";
+    private const string GitHubUrl = "https://github.com/baleight/SnapEight";
+
+    private void BuildAbout()
+    {
+        NewPage("settings.about");
+        AddRow("", new Label { Text = "SnapEight", AutoSize = true, Font = new Font(Font.FontFamily, Font.Size + 5, FontStyle.Bold), Margin = new Padding(3, 3, 3, 0) });
+        AddRow("", new Label { Text = L.T("about.tagline"), AutoSize = true, MaximumSize = new Size(320, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 0, 3, 10) });
+        AddRow("about.version", new Label { Text = UpdateChecker.CurrentVersion().ToString(), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) });
+        AddRow("about.author", new Label { Text = "baleight", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) });
+        AddRow("about.email", Link(AuthorEmail, "mailto:" + AuthorEmail));
+        AddRow("about.github", Link("github.com/baleight/SnapEight", GitHubUrl));
+        AddRow("about.releases", Link(L.T("about.releasesLink"), GitHubUrl + "/releases"));
+
+        var status = new Label { AutoSize = true, MaximumSize = new Size(320, 0), Margin = new Padding(3, 6, 3, 3) };
+        var check = new Button { Text = L.T("about.checkUpdates"), AutoSize = true };
+        check.Click += async (_, _) =>
+        {
+            check.Enabled = false;
+            status.Text = L.T("about.checking");
+            try
+            {
+                var update = await UpdateChecker.CheckAsync();
+                status.Text = update is null ? L.T("about.upToDate") : L.T("about.newVersion", update.Version.ToString());
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Controllo aggiornamenti dalle impostazioni fallito", ex);
+                status.Text = L.T("about.checkFailed");
+            }
+            check.Enabled = true;
+        };
+        AddRow("", check);
+        AddRow("", status);
+    }
+
+    private static LinkLabel Link(string text, string target)
+    {
+        var link = new LinkLabel { Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) };
+        link.LinkClicked += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+            catch (Exception ex) { Log.Error("Apertura del collegamento fallita", ex); }
+        };
+        return link;
     }
 }
