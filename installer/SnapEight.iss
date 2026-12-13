@@ -71,7 +71,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "ScreenShootEight"; Flags: deletevalue
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Avvia {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "Avvia {#AppName}"; Flags: nowait postinstall
 
 [Code]
 // Il programma è un'istanza singola che resta in memoria: prima di sostituire o rimuovere l'exe lo si chiude con --exit.

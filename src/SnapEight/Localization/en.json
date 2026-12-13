@@ -247,5 +247,9 @@
   "settings.copyPath": "After saving, copy the path to the clipboard",
   "settings.ocrLanguage": "Text language",
   "settings.ocrAuto": "Automatic (Windows languages)",
-  "settings.ocrNote": "Recognition uses the engine built into Windows and works offline. To add a language: Windows Settings > Time & language > Language & region."
+  "settings.ocrNote": "Recognition uses the engine built into Windows and works offline. To add a language: Windows Settings > Time & language > Language & region.",
+  "update.title": "SnapEight update",
+  "update.available": "Version {0} is available. Click here to download and install it.",
+  "update.downloading": "Downloading the update…",
+  "update.failed": "Update failed: {0}"
 }

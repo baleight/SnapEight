@@ -20,6 +20,8 @@ internal sealed class AppController : ApplicationContext
     private readonly System.Windows.Forms.Timer _trimTimer = new() { Interval = 4000 };
     private bool _settingsOpen;
     private HistoryForm? _history;
+    private long _historyClosedAt;
+    private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 20000 };
 
     public AppSettings Settings { get; }
 
@@ -32,7 +34,50 @@ internal sealed class AppController : ApplicationContext
         _prewarmTimer.Tick += (_, _) => Prewarm();
         _trimTimer.Tick += (_, _) => TrimMemory();
         if (args.Length == 0 || args.Contains("--autostart")) _prewarmTimer.Start();
+        _updateTimer.Tick += async (_, _) =>
+        {
+            _updateTimer.Stop();
+            await CheckForUpdatesAsync();
+        };
+        if ((args.Length == 0 || args.Contains("--autostart")) && UpdateChecker.IsDue(settings)) _updateTimer.Start();
         HandleArgs(args);
+    }
+
+    /// <summary>Cerca una release più recente; se c'è, avvisa dal tray e al clic scarica e avvia l'installer.</summary>
+    private async Task CheckForUpdatesAsync()
+    {
+        try
+        {
+            var update = await UpdateChecker.CheckAsync();
+            Settings.LastUpdateCheck = DateTime.UtcNow.ToString("O");
+            Settings.Save();
+            if (update is null)
+            {
+                Log.Info("Aggiornamenti: nessuna versione nuova");
+                return;
+            }
+            Log.Info("Aggiornamenti: disponibile la versione " + update.Version);
+            _tray.ShowBalloon(L.T("update.title"), L.T("update.available", update.Version.ToString()), () => _ = InstallUpdateAsync(update));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or IOException)
+        {
+            Log.Warn("Controllo aggiornamenti non riuscito: " + ex.Message);
+        }
+    }
+
+    private async Task InstallUpdateAsync(UpdateChecker.UpdateInfo update)
+    {
+        try
+        {
+            _tray.ShowBalloon(L.T("update.title"), L.T("update.downloading"));
+            await UpdateChecker.DownloadAndStartAsync(update);
+            Execute(AppCommand.Exit);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or System.ComponentModel.Win32Exception)
+        {
+            Log.Error("Aggiornamento non riuscito", ex);
+            _tray.ShowBalloon(L.T("update.title"), L.T("update.failed", ex.Message), error: true);
+        }
     }
 
     public TrayApp Tray => _tray;
@@ -199,21 +244,20 @@ internal sealed class AppController : ApplicationContext
     /// <summary>Apre lo storico delle catture; se è già aperto lo porta in primo piano.</summary>
     private void ShowHistory()
     {
+        // Il clic sull'icona toglie il fuoco al pannello aperto e lo chiude: non va riaperto subito
+        if (_history is null && Environment.TickCount64 - _historyClosedAt < 400) return;
         if (_history is null)
         {
             var form = new HistoryForm(this);
             form.FormClosed += (_, _) =>
             {
                 _history = null;
+                _historyClosedAt = Environment.TickCount64;
                 form.Dispose();
                 _trimTimer.Start();
             };
             _history = form;
             form.Show();
-        }
-        else if (_history.WindowState == FormWindowState.Minimized)
-        {
-            _history.WindowState = FormWindowState.Normal;
         }
         _history.Activate();
     }

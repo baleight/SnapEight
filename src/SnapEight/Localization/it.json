@@ -247,5 +247,9 @@
   "settings.copyPath": "Dopo il salvataggio copia il percorso negli appunti",
   "settings.ocrLanguage": "Lingua del testo",
   "settings.ocrAuto": "Automatica (lingue di Windows)",
-  "settings.ocrNote": "Il riconoscimento usa il motore integrato in Windows e funziona senza Internet. Per aggiungere una lingua: Impostazioni di Windows > Data/ora e lingua > Lingua e area geografica."
+  "settings.ocrNote": "Il riconoscimento usa il motore integrato in Windows e funziona senza Internet. Per aggiungere una lingua: Impostazioni di Windows > Data/ora e lingua > Lingua e area geografica.",
+  "update.title": "Aggiornamento di SnapEight",
+  "update.available": "Nuova versione {0} disponibile. Clicca qui per scaricarla e installarla.",
+  "update.downloading": "Scarico l'aggiornamento…",
+  "update.failed": "Aggiornamento non riuscito: {0}"
 }

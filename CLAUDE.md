@@ -52,8 +52,12 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   Utile per le prove: con le hotkey vuote e `AskedPrintScreenKey: true` il programma non tocca il sistema.
 - **Prove da riga di comando:** `--region`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
-- **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Mostra i file della cartella catture, al massimo 500;
-  le miniature si preparano in background e restano in cache finché la finestra è aperta.
+- **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Pannello senza bordo in basso a destra che sale dal bordo
+  con un'animazione e si chiude perdendo il fuoco; lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
+  le miniature si preparano in background e restano in cache finché il pannello è aperto.
+- **Aggiornamenti:** `UpdateChecker` legge l'ultima release di `baleight/SnapEight` su GitHub, 20 s dopo l'avvio e al massimo una volta al giorno
+  (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe`
+  e lo avvia con `/SILENT`. Per ogni release va allegato l'installer con quel nome.
 - **Log:** `%LOCALAPPDATA%\SnapEight\log.txt`, con i tempi di avvio, dell'overlay e dell'OCR.
 - **Publish:** non usare `EnableCompressionInSingleFile`: l'exe scende a 68 MB ma l'avvio raddoppia e la memoria privata
   passa da 29 a 121 MB.

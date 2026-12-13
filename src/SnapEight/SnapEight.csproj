@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -21,7 +21,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <AssemblyName>SnapEight</AssemblyName>
     <RootNamespace>SnapEight</RootNamespace>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <SelfContained>false</SelfContained>
   </PropertyGroup>
 

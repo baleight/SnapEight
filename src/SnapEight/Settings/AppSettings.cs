@@ -62,6 +62,10 @@ internal sealed class AppSettings
     /// <summary>Timbri usati di recente, nella forma di <c>StampRef.Encode</c>.</summary>
     public List<string> RecentStamps { get; set; } = [];
 
+    /// <summary>Controlla all'avvio (al massimo una volta al giorno) se c'è una versione nuova.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+    public string LastUpdateCheck { get; set; } = "";
+
     [JsonIgnore] public string FilePath { get; private set; } = "";
     [JsonIgnore] public bool Portable { get; private set; }
 
@@ -143,4 +147,5 @@ internal sealed class AppSettings
 [JsonSourceGenerationOptions(WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true)]
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(GitHubRelease))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;

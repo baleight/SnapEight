@@ -22,14 +22,17 @@ internal sealed class HistoryForm : Form
     private readonly ListView _list = new()
     {
         Dock = DockStyle.Fill,
-        View = View.LargeIcon,
+        View = View.Details,
+        HeaderStyle = ColumnHeaderStyle.None,
+        FullRowSelect = true,
+        OwnerDraw = true,
         BorderStyle = BorderStyle.None,
         HideSelection = false,
         ShowItemToolTips = true,
     };
     private readonly ImageList _thumbs = new() { ColorDepth = ColorDepth.Depth32Bit };
     private readonly Label _empty = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = SystemColors.GrayText, Visible = false };
-    private readonly StatusStrip _status = new() { SizingGrip = true };
+    private readonly StatusStrip _status = new() { SizingGrip = false };
     private readonly ToolStripStatusLabel _statusText = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ContextMenuStrip _menu = new();
     private readonly System.Windows.Forms.Timer _reloadTimer = new() { Interval = 500 };
@@ -39,6 +42,14 @@ internal sealed class HistoryForm : Form
     private FileSystemWatcher? _watcher;
     private CancellationTokenSource? _loading;
     private string _folder = "";
+
+    // Animazione di comparsa dal basso verso l'alto
+    private readonly System.Windows.Forms.Timer _slideTimer = new() { Interval = 15 };
+    private readonly Stopwatch _slideClock = new();
+    private const int SlideMs = 180;
+    private int _slideFrom, _slideTo;
+    /// <summary>Vero mentre è aperta una finestra di dialogo: il pannello non si chiude perdendo il fuoco.</summary>
+    private bool _busy;
 
     public HistoryForm(AppController app)
     {
@@ -50,18 +61,26 @@ internal sealed class HistoryForm : Form
         Icon = app.Tray.AppIcon;
         Font = SystemFonts.MessageBoxFont;
         KeyPreview = true;
-        ShowInTaskbar = true;
+        // Pannello senza bordo ancorato all'angolo in basso a destra, vicino all'orologio
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        MinimumSize = new Size(420 * dpi / 96, 320 * dpi / 96);
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
-        var size = new Size(Math.Min(940 * dpi / 96, area.Width), Math.Min(640 * dpi / 96, area.Height));
-        Bounds = new Rectangle(area.X + (area.Width - size.Width) / 2, area.Y + (area.Height - size.Height) / 2, size.Width, size.Height);
+        int margin = 12 * dpi / 96;
+        var size = new Size(Math.Min(380 * dpi / 96, area.Width), Math.Min(560 * dpi / 96, area.Height - margin));
+        _slideTo = area.Bottom - size.Height - margin;
+        _slideFrom = area.Bottom;
+        Bounds = new Rectangle(area.Right - size.Width - margin, _slideTo, size.Width, size.Height);
 
         // L'ImageList accetta al massimo 256 px per lato
-        _thumbs.ImageSize = new Size(Math.Min(160 * dpi / 96, 256), Math.Min(120 * dpi / 96, 256));
+        _thumbs.ImageSize = new Size(Math.Min(96 * dpi / 96, 256), Math.Min(72 * dpi / 96, 256));
         // Con l'handle già creato ogni Add copia la bitmap nella lista nativa: la nostra si può liberare subito
         _ = _thumbs.Handle;
-        _list.LargeImageList = _thumbs;
+        _list.SmallImageList = _thumbs;
+        _list.Columns.Add("", 100);
+        _list.DrawItem += DrawRow;
+        _list.SizeChanged += (_, _) => FitColumn();
         _list.ItemActivate += (_, _) => OpenSelected();
         _list.ItemDrag += (_, _) => DragSelected();
         _list.Controls.Add(_empty);
@@ -75,6 +94,7 @@ internal sealed class HistoryForm : Form
         Controls.Add(_status);
 
         _reloadTimer.Tick += (_, _) => Reload();
+        _slideTimer.Tick += (_, _) => SlideStep();
         Activated += (_, _) =>
         {
             // Al ritorno dalle impostazioni la cartella può essere cambiata
@@ -86,6 +106,57 @@ internal sealed class HistoryForm : Form
     {
         base.OnLoad(e);
         Reload();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        // Parte appena sotto il bordo dello schermo e sale fino all'angolo
+        Opacity = 0;
+        Top = _slideFrom;
+        _slideClock.Restart();
+        _slideTimer.Start();
+    }
+
+    private void SlideStep()
+    {
+        double t = Math.Min(1.0, _slideClock.ElapsedMilliseconds / (double)SlideMs);
+        double ease = 1 - Math.Pow(1 - t, 3);
+        Top = _slideFrom + (int)Math.Round((_slideTo - _slideFrom) * ease);
+        Opacity = ease;
+        if (t >= 1.0) _slideTimer.Stop();
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        if (!_busy && !IsDisposed && Visible) Close();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.DrawRectangle(SystemPens.ControlDark, 0, 0, Width - 1, Height - 1);
+    }
+
+    private void FitColumn() => _list.Columns[0].Width = Math.Max(50, _list.ClientSize.Width);
+
+    /// <summary>Riga della lista: miniatura a sinistra, nome e «data · dimensione» a destra.</summary>
+    private void DrawRow(object? sender, DrawListViewItemEventArgs e)
+    {
+        var g = e.Graphics;
+        var r = e.Bounds;
+        bool selected = e.Item.Selected;
+        g.FillRectangle(selected ? SystemBrushes.Highlight : SystemBrushes.Window, r);
+        int pad = 6 * DeviceDpi / 96;
+        if (e.Item.ImageIndex >= 0) _thumbs.Draw(g, r.X + pad, r.Y + (r.Height - _thumbs.ImageSize.Height) / 2, e.Item.ImageIndex);
+        int x = r.X + pad * 2 + _thumbs.ImageSize.Width;
+        var textArea = new Rectangle(x, r.Y, Math.Max(10, r.Right - x - pad), r.Height / 2);
+        var detailArea = new Rectangle(x, r.Y + r.Height / 2, textArea.Width, r.Height / 2);
+        var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Left;
+        TextRenderer.DrawText(g, e.Item.Text, Font, textArea, selected ? SystemColors.HighlightText : SystemColors.WindowText, flags | TextFormatFlags.Bottom);
+        string detail = e.Item.SubItems.Count > 1 ? e.Item.SubItems[1].Text : "";
+        TextRenderer.DrawText(g, detail, Font, detailArea, selected ? SystemColors.HighlightText : SystemColors.GrayText, flags | TextFormatFlags.Top);
     }
 
     // ---- costruzione ----------------------------------------------------------------------
@@ -189,6 +260,7 @@ internal sealed class HistoryForm : Form
                 ToolTipText = $"{file.Name}\n{file.LastWriteTime:g}\n{FormatSize(file.Length)}",
                 Selected = selected.Contains(file.FullName),
             };
+            item.SubItems.Add($"{file.LastWriteTime:g}  ·  {FormatSize(file.Length)}");
             if (_thumbIndex.TryGetValue(file.FullName, out var thumb) && thumb.Stamp == file.LastWriteTimeUtc)
             {
                 item.ImageIndex = thumb.Index;
@@ -344,7 +416,7 @@ internal sealed class HistoryForm : Form
         catch (Exception ex)
         {
             Log.Error("Copia dallo storico fallita: " + path, ex);
-            MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Dialog(() => MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error));
         }
     }
 
@@ -353,7 +425,7 @@ internal sealed class HistoryForm : Form
         var paths = SelectedPaths().ToList();
         if (paths.Count == 0) return;
         string question = paths.Count == 1 ? L.T("history.deleteConfirm", Path.GetFileName(paths[0])) : L.T("history.deleteConfirmMany", paths.Count);
-        if (MessageBox.Show(this, question, "SnapEight", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        if (Dialog(() => MessageBox.Show(this, question, "SnapEight", MessageBoxButtons.YesNo, MessageBoxIcon.Question)) != DialogResult.Yes) return;
         foreach (string path in paths)
         {
             try
@@ -368,7 +440,7 @@ internal sealed class HistoryForm : Form
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log.Error("Eliminazione fallita: " + path, ex);
-                MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Dialog(() => MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error));
             }
         }
         Reload();
@@ -379,6 +451,13 @@ internal sealed class HistoryForm : Form
     {
         string[] paths = SelectedPaths().ToArray();
         if (paths.Length > 0) _list.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy);
+    }
+
+    private DialogResult Dialog(Func<DialogResult> show)
+    {
+        _busy = true;
+        try { return show(); }
+        finally { _busy = false; }
     }
 
     private static string FormatSize(long bytes) =>
@@ -412,6 +491,7 @@ internal sealed class HistoryForm : Form
             loading?.Dispose();
             _watcher?.Dispose();
             _reloadTimer.Dispose();
+            _slideTimer.Dispose();
             _menu.Dispose();
             _thumbs.Dispose();
             foreach (ToolStripItem item in _top.Items) item.Image?.Dispose();
