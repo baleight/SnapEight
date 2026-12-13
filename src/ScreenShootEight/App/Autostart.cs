@@ -1,4 +1,6 @@
 using Microsoft.Win32;
+using ScreenShootEight.Native;
+using Windows.ApplicationModel;
 
 namespace ScreenShootEight.App;
 
@@ -10,19 +12,45 @@ internal static class Autostart
     private const string KeyboardKey = @"Control Panel\Keyboard";
     private const string SnippingValue = "PrintScreenKeyForSnippingEnabled";
 
+    // Nel pacchetto MSIX (Microsoft Store) la chiave Run non vale: l'avvio con Windows è l'attività dichiarata nel manifest.
+    private const string StartupTaskId = "ScreenShootEightStartup";
+
     public static bool Enabled
     {
         get
         {
+            if (Kernel32.IsPackaged()) return IsPackagedTaskEnabled();
             using var key = Registry.CurrentUser.OpenSubKey(RunKey);
             return key?.GetValue(ValueName) is string;
         }
         set
         {
+            if (Kernel32.IsPackaged())
+            {
+                SetPackagedTask(value);
+                return;
+            }
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
             if (value) key.SetValue(ValueName, $"\"{Environment.ProcessPath}\" --autostart");
             else key.DeleteValue(ValueName, false);
         }
+    }
+
+    // Le chiamate WinRT asincrone si attendono fuori dal thread dell'interfaccia, per non bloccarlo
+    private static bool IsPackagedTaskEnabled()
+    {
+        var task = Task.Run(async () => await StartupTask.GetAsync(StartupTaskId)).GetAwaiter().GetResult();
+        return task.State is StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy;
+    }
+
+    private static void SetPackagedTask(bool enable)
+    {
+        Task.Run(async () =>
+        {
+            var task = await StartupTask.GetAsync(StartupTaskId);
+            if (enable) await task.RequestEnableAsync();
+            else task.Disable();
+        }).GetAwaiter().GetResult();
     }
 
     /// <summary>true se Windows apre lo Strumento di cattura con il tasto Stamp (default di Windows 11 quando il valore manca).</summary>

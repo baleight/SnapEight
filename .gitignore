@@ -4,3 +4,6 @@ obj/
 *.user
 # Codice di riferimento di terzi (GPLv3): serve solo per capire i comportamenti, non va ripubblicato
 greenshot-main/
+
+# Pacchetti MSIX generati da installer/msix/Build-Msix.ps1
+artifacts/
