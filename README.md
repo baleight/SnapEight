@@ -1,4 +1,4 @@
-# ScreenShootEight
+# SnapEight
 
 Cattura schermo, annotazione e OCR per Windows 11. Gratuito, veloce e leggero: WinForms + GDI/GDI+, nessuna dipendenza NuGet.
 
@@ -18,9 +18,9 @@ Le funzioni complete sono in `SPECIFICA_TECNICA.md`.
 Serve l'SDK .NET 10 (vedi `global.json`).
 
 ```powershell
-dotnet build ScreenShootEight.slnx
-dotnet test ScreenShootEight.slnx
-dotnet publish src\ScreenShootEight\ScreenShootEight.csproj -c Release   # exe autonomo single-file
+dotnet build SnapEight.slnx
+dotnet test SnapEight.slnx
+dotnet publish src\SnapEight\SnapEight.csproj -c Release   # exe autonomo single-file
 ```
 
 Note per chi contribuisce in `CLAUDE.md`.

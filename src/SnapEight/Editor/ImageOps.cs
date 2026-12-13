@@ -1,0 +1,96 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+
+namespace SnapEight.Editor;
+
+/// <summary>Operazioni che producono una nuova bitmap: ritaglio, ridimensionamento, rotazione, bordo, mosaico, sfocatura.</summary>
+internal static class ImageOps
+{
+    public static Bitmap Crop(Bitmap source, Rectangle area)
+    {
+        area.Intersect(new Rectangle(Point.Empty, source.Size));
+        if (area.Width < 1 || area.Height < 1) throw new ArgumentException("Area di ritaglio vuota", nameof(area));
+        var result = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.DrawImage(source, new Rectangle(Point.Empty, area.Size), area, GraphicsUnit.Pixel);
+        return result;
+    }
+
+    public static Bitmap Resize(Bitmap source, int width, int height)
+    {
+        var result = new Bitmap(Math.Max(1, width), Math.Max(1, height), PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using var attributes = new ImageAttributes();
+        attributes.SetWrapMode(WrapMode.TileFlipXY);
+        g.DrawImage(source, new Rectangle(0, 0, result.Width, result.Height), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
+        return result;
+    }
+
+    /// <summary>Rotazione di 90° in senso orario o antiorario.</summary>
+    public static Bitmap Rotate(Bitmap source, bool clockwise)
+    {
+        var result = new Bitmap(source);
+        result.RotateFlip(clockwise ? RotateFlipType.Rotate90FlipNone : RotateFlipType.Rotate270FlipNone);
+        return result;
+    }
+
+    /// <summary>Dove finisce un punto dell'immagine dopo la rotazione di 90°.</summary>
+    public static PointF RotatePoint(PointF p, Size sourceSize, bool clockwise) =>
+        clockwise ? new PointF(sourceSize.Height - p.Y, p.X) : new PointF(p.Y, sourceSize.Width - p.X);
+
+    public static Bitmap AddBorder(Bitmap source, int thickness, Color color)
+    {
+        var result = new Bitmap(source.Width + thickness * 2, source.Height + thickness * 2, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.Clear(color);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.DrawImage(source, new Rectangle(thickness, thickness, source.Width, source.Height), new Rectangle(Point.Empty, source.Size), GraphicsUnit.Pixel);
+        return result;
+    }
+
+    /// <summary>Mosaico: l'area viene rimpicciolita (media dei colori) e ingrandita di nuovo a blocchi.</summary>
+    public static Bitmap Pixelate(Bitmap source, Rectangle area, int blockSize)
+    {
+        int w = Math.Max(1, (int)Math.Ceiling(area.Width / (double)blockSize));
+        int h = Math.Max(1, (int)Math.Ceiling(area.Height / (double)blockSize));
+        using var small = Scale(source, area, w, h, InterpolationMode.HighQualityBilinear);
+        var result = new Bitmap(area.Width, area.Height, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(small, new Rectangle(0, 0, w * blockSize, h * blockSize), new Rectangle(0, 0, w, h), GraphicsUnit.Pixel);
+        return result;
+    }
+
+    /// <summary>Sfocatura: rimpicciolisce e ingrandisce due volte con interpolazione morbida. Veloce e non reversibile.</summary>
+    public static Bitmap Blur(Bitmap source, Rectangle area, int radius)
+    {
+        int factor = Math.Max(2, radius);
+        int w = Math.Max(1, area.Width / factor), h = Math.Max(1, area.Height / factor);
+        using var small = Scale(source, area, w, h, InterpolationMode.HighQualityBicubic);
+        using var medium = Scale(small, new Rectangle(0, 0, w, h), Math.Max(1, area.Width / 2), Math.Max(1, area.Height / 2), InterpolationMode.HighQualityBilinear);
+        return Scale(medium, new Rectangle(Point.Empty, medium.Size), area.Width, area.Height, InterpolationMode.HighQualityBilinear);
+    }
+
+    private static Bitmap Scale(Bitmap source, Rectangle area, int width, int height, InterpolationMode interpolation)
+    {
+        var result = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.InterpolationMode = interpolation;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using var attributes = new ImageAttributes();
+        attributes.SetWrapMode(WrapMode.TileFlipXY);
+        g.DrawImage(source, new Rectangle(0, 0, width, height), area.X, area.Y, area.Width, area.Height, GraphicsUnit.Pixel, attributes);
+        return result;
+    }
+}

@@ -1,4 +1,4 @@
-# Crea il pacchetto MSIX di ScreenShootEight (per il Microsoft Store o per prove locali).
+# Crea il pacchetto MSIX di SnapEight (per il Microsoft Store o per prove locali).
 #
 # Per il Store: in Partner Center, "Identità del prodotto" dà Name, Publisher e PublisherDisplayName; vanno passati qui.
 #   .\installer\msix\Build-Msix.ps1 -IdentityName "<Package/Identity/Name>" -Publisher "CN=<GUID>" -PublisherDisplayName "<nome>"
@@ -7,9 +7,9 @@
 # Per una prova locale (solo se il certificato è considerato attendibile, serve amministratore):
 #   .\installer\msix\Build-Msix.ps1 -SelfSign
 param(
-    [string]$IdentityName = 'ScreenShootEight.Dev',
-    [string]$Publisher = 'CN=ScreenShootEightDev',
-    [string]$PublisherDisplayName = 'ScreenShootEight',
+    [string]$IdentityName = 'SnapEight.Dev',
+    [string]$Publisher = 'CN=SnapEightDev',
+    [string]$PublisherDisplayName = 'SnapEight',
     [string]$Version = '0.1.0.0',
     [string]$OutDir,
     [switch]$SelfSign
@@ -28,9 +28,9 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
 # Exe autonomo: nel Store non si può contare sul runtime .NET installato
-dotnet publish (Join-Path $root 'src\ScreenShootEight\ScreenShootEight.csproj') -c Release -o $stage
+dotnet publish (Join-Path $root 'src\SnapEight\SnapEight.csproj') -c Release -o $stage
 if ($LASTEXITCODE -ne 0) { throw 'dotnet publish fallito' }
-Get-ChildItem $stage -Exclude 'ScreenShootEight.exe' | Remove-Item -Recurse -Force
+Get-ChildItem $stage -Exclude 'SnapEight.exe' | Remove-Item -Recurse -Force
 
 & (Join-Path $PSScriptRoot 'Make-Assets.ps1') -OutDir (Join-Path $stage 'Assets')
 Move-Item (Join-Path $stage 'Assets\StoreListing-300x300.png') (Join-Path $OutDir 'StoreListing-300x300.png') -Force
@@ -40,13 +40,13 @@ $manifest = $manifest.Replace('@IDENTITY_NAME@', $IdentityName).Replace('@PUBLIS
     Replace('@PUBLISHER_DISPLAY_NAME@', $PublisherDisplayName).Replace('@VERSION@', $Version)
 [IO.File]::WriteAllText((Join-Path $stage 'AppxManifest.xml'), $manifest, (New-Object Text.UTF8Encoding $false))
 
-$msix = Join-Path $OutDir "ScreenShootEight-$Version-x64.msix"
+$msix = Join-Path $OutDir "SnapEight-$Version-x64.msix"
 if (Test-Path $msix) { Remove-Item $msix -Force }
 & $makeappx pack /d $stage /p $msix /o
 if ($LASTEXITCODE -ne 0) { throw 'makeappx fallito' }
 
 if ($SelfSign) {
-    $cert = New-SelfSignedCertificate -Type Custom -Subject $Publisher -KeyUsage DigitalSignature -FriendlyName 'ScreenShootEight (prova)' `
+    $cert = New-SelfSignedCertificate -Type Custom -Subject $Publisher -KeyUsage DigitalSignature -FriendlyName 'SnapEight (prova)' `
         -CertStoreLocation 'Cert:\CurrentUser\My' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
     $pfx = Join-Path $OutDir 'prova.pfx'
     $pwd = ConvertTo-SecureString -String 'prova' -Force -AsPlainText

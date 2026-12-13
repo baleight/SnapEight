@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SnapEight/SnapEight.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SnapEight.Tests/SnapEight.Tests.csproj" />
+  </Folder>
+</Solution>

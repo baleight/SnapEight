@@ -1,4 +1,4 @@
-# ScreenShootEight
+# SnapEight
 
 Cattura schermo, annotazione e OCR per Windows 11. Obiettivo: velocità e leggerezza.
 Funzioni e priorità sono in `SPECIFICA_TECNICA.md`; questo file dice come lavorare sul codice.
@@ -6,13 +6,13 @@ Funzioni e priorità sono in `SPECIFICA_TECNICA.md`; questo file dice come lavor
 ## Comandi
 
 ```powershell
-dotnet build ScreenShootEight.slnx                                   # compila (gli avvisi sono errori)
-dotnet test ScreenShootEight.slnx                                    # xUnit
-dotnet publish src\ScreenShootEight\ScreenShootEight.csproj -c Release   # exe autonomo single-file
+dotnet build SnapEight.slnx                                   # compila (gli avvisi sono errori)
+dotnet test SnapEight.slnx                                    # xUnit
+dotnet publish src\SnapEight\SnapEight.csproj -c Release   # exe autonomo single-file
 ```
 
-L'exe pubblicato è in `src\ScreenShootEight\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish\`.
-Prima di ricompilare va chiusa l'istanza attiva (`ScreenShootEight.exe --exit`), altrimenti l'exe è bloccato.
+L'exe pubblicato è in `src\SnapEight\bin\Release\net10.0-windows10.0.19041.0\win-x64\publish\`.
+Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrimenti l'exe è bloccato.
 
 ## Regole
 
@@ -48,12 +48,12 @@ Prima di ricompilare va chiusa l'istanza attiva (`ScreenShootEight.exe --exit`),
 - **Maniglie gialle** (`Drawable.AccentHandle`): coda del fumetto, puntatore del numero di passo, centro della lente.
 - **Timbri:** vettoriali in `Stamps.cs`, emoji a colori con Direct2D/DirectWrite (`Native/Direct2D.cs`, vtable COM a mano,
   fabbriche create alla prima emoji, bitmap in cache per dimensione), immagini dell'utente nella cartella `Stamps` accanto a `settings.json`.
-- **Modalità portable:** se accanto all'exe c'è `settings.json`, si usa quello invece di `%APPDATA%\ScreenShootEight`.
+- **Modalità portable:** se accanto all'exe c'è `settings.json`, si usa quello invece di `%APPDATA%\SnapEight`.
   Utile per le prove: con le hotkey vuote e `AskedPrintScreenKey: true` il programma non tocca il sistema.
 - **Prove da riga di comando:** `--region`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Mostra i file della cartella catture, al massimo 500;
   le miniature si preparano in background e restano in cache finché la finestra è aperta.
-- **Log:** `%LOCALAPPDATA%\ScreenShootEight\log.txt`, con i tempi di avvio, dell'overlay e dell'OCR.
+- **Log:** `%LOCALAPPDATA%\SnapEight\log.txt`, con i tempi di avvio, dell'overlay e dell'OCR.
 - **Publish:** non usare `EnableCompressionInSingleFile`: l'exe scende a 68 MB ma l'avvio raddoppia e la memoria privata
   passa da 29 a 121 MB.

@@ -1,4 +1,4 @@
-# Specifica tecnica – ScreenShootEight
+# Specifica tecnica – SnapEight
 
 Strumento di cattura schermo per Windows, più leggero e veloce di Greenshot e Screenpresso.
 
@@ -353,7 +353,7 @@ Una finestra con poche schede. In Greenshot ce ne sono 10, più le policy di sis
 | Editor | Apri a dimensione dell'immagine, schede o finestre, colori e spessori predefiniti |
 
 **File di configurazione**
-- `%APPDATA%\ScreenShootEight\settings.json`; per la versione portable, accanto all'exe.
+- `%APPDATA%\SnapEight\settings.json`; per la versione portable, accanto all'exe.
 - Facoltativo (P2), per l'uso in azienda: `settings.defaults.json` (valori iniziali) e `settings.fixed.json` (valori bloccati), come i tre livelli INI di Greenshot.
 
 **Localizzazione:** file JSON o `.resx` per lingua (`it`, `en`). Greenshot usa INI `greenshot.<lingua>.ini` con circa 1500 chiavi in 40 lingue; per il clone bastano italiano e inglese.
@@ -374,8 +374,8 @@ Una finestra con poche schede. In Greenshot ce ne sono 10, più le policy di sis
 ## 3. Architettura proposta
 
 ```
-ScreenShootEight/
-├─ src/ScreenShootEight/              (un solo progetto WinForms, net8.0-windows)
+SnapEight/
+├─ src/SnapEight/              (un solo progetto WinForms, net8.0-windows)
 │  ├─ Program.cs                      Main: mutex istanza singola, argomenti, avvio tray
 │  ├─ App/
 │  │  ├─ TrayApp.cs                   NotifyIcon + ContextMenuStrip
@@ -412,7 +412,7 @@ ScreenShootEight/
 │  │  ├─ AppSettings.cs               POCO + caricamento e salvataggio JSON
 │  │  └─ SettingsForm.cs
 │  └─ Localization/ (it.json, en.json)
-└─ tests/ScreenShootEight.Tests/      xUnit: modello nomi file, undo/redo, serializzazione progetto, crop
+└─ tests/SnapEight.Tests/      xUnit: modello nomi file, undo/redo, serializzazione progetto, crop
 ```
 
 ### Flusso di una cattura
