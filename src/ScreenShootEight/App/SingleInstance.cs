@@ -12,11 +12,21 @@ internal sealed class SingleInstance : IDisposable
 
     private SingleInstance(Mutex mutex) => _mutex = mutex;
 
-    /// <summary>null se un'altra istanza è già attiva (gli argomenti le sono stati inoltrati).</summary>
+    /// <summary>null se un'altra istanza è già attiva (gli argomenti le sono stati inoltrati) o se il comando è --exit e non c'è nulla da chiudere.</summary>
     public static SingleInstance? Acquire(string[] args)
     {
         var mutex = new Mutex(true, @"Local\" + Id, out bool createdNew);
-        if (createdNew) return new SingleInstance(mutex);
+        if (createdNew)
+        {
+            // --exit senza istanza attiva (per esempio dall'installer): non va avviato il programma solo per chiuderlo
+            if (args.Contains("--exit"))
+            {
+                mutex.ReleaseMutex();
+                mutex.Dispose();
+                return null;
+            }
+            return new SingleInstance(mutex);
+        }
 
         mutex.Dispose();
         Forward(args);
