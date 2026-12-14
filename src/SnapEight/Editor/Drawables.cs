@@ -33,6 +33,26 @@ internal abstract class Drawable
     /// <summary>L'area che l'oggetto può sporcare (bordo e ombra compresi).</summary>
     public virtual RectangleF VisualBounds => RectangleF.Inflate(Bounds, Style.Thickness + 8, Style.Thickness + 8);
 
+    /// <summary>
+    /// L'area che deve restare dentro la tela: se esce, la tela si allarga. Più stretta di <see cref="VisualBounds"/>
+    /// (che serve a ridisegnare): solo l'oggetto e metà del contorno, che così non resta tagliato.
+    /// </summary>
+    public virtual RectangleF ContentBounds
+    {
+        get
+        {
+            var r = RectangleF.FromLTRB(Math.Min(Bounds.Left, Bounds.Right), Math.Min(Bounds.Top, Bounds.Bottom),
+                Math.Max(Bounds.Left, Bounds.Right), Math.Max(Bounds.Top, Bounds.Bottom));
+            float half = Uses.HasFlag(StyleProps.Thickness) ? Style.Thickness / 2f : 0f;
+            r.Inflate(half, half);
+            return r;
+        }
+    }
+
+    /// <summary>Unione di un'area con un punto (punta del fumetto, puntatore del numero di passo).</summary>
+    protected static RectangleF Include(RectangleF area, PointF p) => RectangleF.FromLTRB(
+        Math.Min(area.Left, p.X), Math.Min(area.Top, p.Y), Math.Max(area.Right, p.X), Math.Max(area.Bottom, p.Y));
+
     public virtual bool HitTest(PointF p, float tolerance) => RectangleF.Inflate(Bounds, tolerance, tolerance).Contains(p);
 
     public virtual void Offset(float dx, float dy) => Bounds.Offset(dx, dy);
@@ -408,6 +428,7 @@ internal sealed class BubbleDrawable : TextDrawable
     public override ToolKind Kind => ToolKind.Bubble;
     public override StyleProps Uses => StyleProps.Line | StyleProps.Fill | StyleProps.Thickness | StyleProps.Font | StyleProps.Shadow | StyleProps.BubbleShape;
     public override RectangleF VisualBounds => RectangleF.Inflate(RectangleF.Union(Bounds, new RectangleF(Tail, SizeF.Empty)), Style.Thickness + 10, Style.Thickness + 10);
+    public override RectangleF ContentBounds => Include(base.ContentBounds, Tail);
 
     private bool HasTail => Style.Bubble != BubbleShape.Label;
 
@@ -520,6 +541,7 @@ internal sealed class StepDrawable : Drawable
     public override RectangleF VisualBounds => Pointer is { } tip
         ? RectangleF.Inflate(RectangleF.Union(Bounds, new RectangleF(tip, SizeF.Empty)), 10, 10)
         : RectangleF.Inflate(Bounds, 8, 8);
+    public override RectangleF ContentBounds => Pointer is { } tip ? Include(base.ContentBounds, tip) : base.ContentBounds;
 
     private PointF Center => new(Bounds.X + Bounds.Width / 2, Bounds.Y + Bounds.Height / 2);
 
@@ -632,6 +654,8 @@ internal sealed class HighlightDrawable : Drawable
     public override ToolKind Kind => ToolKind.Highlight;
     public override StyleProps Uses => StyleProps.Fill;
     public override RectangleF VisualBounds => RectangleF.Inflate(Bounds, 2, 2);
+    /// <summary>Lavora solo sull'immagine di sfondo: fuori dalla tela non ha nulla da modificare, quindi non la allarga.</summary>
+    public override RectangleF ContentBounds => RectangleF.Empty;
 
     public override void Draw(Graphics g, DrawContext context)
     {
@@ -657,6 +681,8 @@ internal sealed class ObfuscateDrawable : Drawable
     public override ToolKind Kind => ToolKind.Obfuscate;
     public override StyleProps Uses => StyleProps.Obfuscate;
     public override RectangleF VisualBounds => RectangleF.Inflate(Bounds, 2, 2);
+    /// <summary>Lavora solo sull'immagine di sfondo: fuori dalla tela non ha nulla da modificare, quindi non la allarga.</summary>
+    public override RectangleF ContentBounds => RectangleF.Empty;
 
     public override Drawable Clone()
     {
@@ -694,6 +720,7 @@ internal sealed class ImageDrawable(Bitmap image) : Drawable
     public override ToolKind Kind => ToolKind.Image;
     public override StyleProps Uses => StyleProps.None;
     public override RectangleF VisualBounds => RectangleF.Inflate(Bounds, 2, 2);
+    public override RectangleF ContentBounds => Bounds;
 
     public override void Draw(Graphics g, DrawContext context)
     {

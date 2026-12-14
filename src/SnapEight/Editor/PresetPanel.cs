@@ -1,3 +1,4 @@
+using SnapEight.App;
 ﻿using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
@@ -200,7 +201,7 @@ internal sealed class PresetPanel : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         using var border = new Pen(SystemColors.ControlDark);
-        using var hover = new Pen(SystemColors.Highlight, 2);
+        using var hover = new Pen(Theme.Current.Accent, 2);
         using var number = new SolidBrush(SystemColors.GrayText);
         using var format = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Far };
 
@@ -224,7 +225,7 @@ internal sealed class PresetPanel : Control
         }
 
         var add = CellRect(_presets.Count);
-        using (var dashed = new Pen(_hover == _presets.Count ? SystemColors.Highlight : SystemColors.ControlDark) { DashStyle = DashStyle.Dash })
+        using (var dashed = new Pen(_hover == _presets.Count ? Theme.Current.Accent : SystemColors.ControlDark) { DashStyle = DashStyle.Dash })
         using (var path = Geometry.RoundRect(add, 4))
             g.DrawPath(dashed, path);
         using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
@@ -232,7 +233,7 @@ internal sealed class PresetPanel : Control
 
         var footer = FooterRect;
         using var link = new Font(Font, _hoverFooter ? FontStyle.Underline : FontStyle.Regular);
-        using var linkBrush = new SolidBrush(SystemColors.HotTrack);
+        using var linkBrush = new SolidBrush(Theme.Current.Accent);
         using var left = new StringFormat { LineAlignment = StringAlignment.Center };
         g.DrawString(L.T("preset.reset"), link, linkBrush, footer, left);
         using var right = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };

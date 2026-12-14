@@ -8,12 +8,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
+    <!-- Icona dell'exe (Esplora file, barra delle applicazioni, installer); generata da installer\Make-Icon.py -->
+    <ApplicationIcon>App\SnapEight.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- WFO1000 riguarda il designer di Visual Studio, che qui non si usa: le finestre sono costruite in codice -->
-    <NoWarn>$(NoWarn);WFO1000</NoWarn>
+    <NoWarn>$(NoWarn);WFO1000;WFO5001</NoWarn>
     <TieredPGO>true</TieredPGO>
     <!-- Programma da tray: niente thread di GC in background, meno memoria a riposo -->
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
@@ -21,7 +23,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <AssemblyName>SnapEight</AssemblyName>
     <RootNamespace>SnapEight</RootNamespace>
-    <Version>0.1.2</Version>
+    <Version>0.1.5</Version>
     <SelfContained>false</SelfContained>
   </PropertyGroup>
 
@@ -36,6 +38,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Localization\*.json" LogicalName="lang.%(Filename).json" />
+    <EmbeddedResource Include="App\SnapEight.ico" LogicalName="app.ico" />
     <InternalsVisibleTo Include="SnapEight.Tests" />
   </ItemGroup>
 

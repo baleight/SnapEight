@@ -1,3 +1,4 @@
+using SnapEight.App;
 using System.Diagnostics;
 using System.Drawing.Text;
 using SnapEight.Localization;
@@ -146,10 +147,10 @@ internal sealed class StampGrid : Control
             g.DrawLine(line, bounds.X + captionWidth, bounds.Y + bounds.Height / 2, bounds.Right, bounds.Y + bounds.Height / 2);
         }
 
-        using var hover = new SolidBrush(Color.FromArgb(60, SystemColors.Highlight));
-        using var hoverBorder = new Pen(SystemColors.Highlight);
+        using var hover = new SolidBrush(Color.FromArgb(60, Theme.Current.Accent));
+        using var hoverBorder = new Pen(Theme.Current.Accent);
         using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        using var link = new SolidBrush(SystemColors.HotTrack);
+        using var link = new SolidBrush(Theme.Current.Accent);
         int inset = Math.Max(2, _cell / 10);
         for (int i = 0; i < _cells.Count; i++)
         {

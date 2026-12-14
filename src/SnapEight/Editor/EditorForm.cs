@@ -21,13 +21,13 @@ internal sealed class EditorForm : Form
 
     private readonly AppController _app;
     private readonly Surface _surface;
-    private readonly Panel _scroll = new() { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.FromArgb(96, 96, 96) };
+    private readonly Panel _scroll = new() { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Current.Canvas };
     private readonly ToolStrip _top = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
     private readonly ToolStrip _props = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
     private readonly ToolStrip _toolBar = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Left, LayoutStyle = ToolStripLayoutStyle.VerticalStackWithOverflow };
     private readonly StatusStrip _status = new();
     private readonly Dictionary<ToolKind, ToolStripButton> _toolButtons = [];
-    private readonly Color _ink = SystemColors.ControlText;
+    private readonly Color _ink = Theme.Current.Text;
     private readonly int _iconSize, _toolIconSize;
 
     private ToolStripButton _undo = null!, _redo = null!, _cropAccept = null!, _cropCancel = null!, _shadow = null!, _bold = null!, _italic = null!;
@@ -63,6 +63,7 @@ internal sealed class EditorForm : Form
         MinimumSize = new Size(650, 530);
         StartPosition = FormStartPosition.Manual;
 
+        Theme.StyleWindow(this);
         _surface = new Surface(image);
         foreach (var (tool, values) in app.Settings.ToolDefaults)
         {
@@ -73,6 +74,7 @@ internal sealed class EditorForm : Form
         _surface.MouseWheel += OnSurfaceWheel;
         _surface.ContextRequested += (_, location) => ShowContextMenu(location);
         _surface.StampRequested += (_, _) => ShowStampPicker();
+        _surface.CanvasGrown += (_, offset) => OnCanvasGrown(offset);
         _surface.StampScale = app.Settings.StampScale / 100f;
         _surface.CurrentStamp = app.Settings.RecentStamps.Select(StampRef.Decode).OfType<StampRef>().FirstOrDefault() is { Id.Length: > 0 } last ? last : null;
         _scroll.Controls.Add(_surface);
@@ -113,11 +115,17 @@ internal sealed class EditorForm : Form
     private void BuildTopBar()
     {
         _top.ImageScalingSize = new Size(_iconSize, _iconSize);
-        var accent = Color.FromArgb(0, 140, 60);
-        AddButton(_top, "editor.copyExit", Icons.Glyph(Icons.Accept, _iconSize, accent), CopyAndExit, "Ctrl+Invio");
+        var p = Theme.Current;
+        var accent = p.Dark ? Color.FromArgb(70, 200, 120) : Color.FromArgb(0, 140, 60);
+        // L'azione principale è l'unica con il testo: piena, col colore d'accento
+        var copyExit = AddButton(_top, "editor.copyExit", Icons.Glyph(Icons.Accept, _iconSize, p.AccentText), CopyAndExit, "Ctrl+Invio");
+        copyExit.Tag = ThemedRenderer.Primary;
+        copyExit.TextImageRelation = TextImageRelation.ImageBeforeText;
+        copyExit.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
         _top.Items.Add(new ToolStripSeparator());
         AddButton(_top, "editor.save", Icons.Glyph(Icons.Save, _iconSize, _ink), () => _ = SaveAsync(false), "Ctrl+S");
         AddButton(_top, "editor.saveAs", Icons.Glyph(Icons.SaveAs, _iconSize, _ink), () => _ = SaveAsync(true), "Ctrl+Shift+S");
+        AddButton(_top, "editor.saveExit", Icons.Glyph(Icons.SaveExit, _iconSize, _ink), () => _ = SaveThenCloseAsync(), "Ctrl+Shift+Invio");
         AddButton(_top, "editor.copy", Icons.Glyph(Icons.Copy, _iconSize, _ink), CopyImage, "Ctrl+Shift+C");
         _top.Items.Add(new ToolStripSeparator());
         _undo = AddButton(_top, "editor.undo", Icons.Glyph(Icons.Undo, _iconSize, _ink), _surface.Undo, "Ctrl+Z");
@@ -126,7 +134,7 @@ internal sealed class EditorForm : Form
         var crop = AddButton(_top, "editor.crop", Icons.Glyph(Icons.Crop, _iconSize, _ink), () => _surface.Tool = ToolKind.Crop, "C");
         _toolButtons[ToolKind.Crop] = crop;
         _cropAccept = AddButton(_top, "editor.cropApply", Icons.Glyph(Icons.Accept, _iconSize, accent), _surface.ApplyCrop, "Invio");
-        _cropCancel = AddButton(_top, "editor.cropCancel", Icons.Glyph(Icons.Cancel, _iconSize, Color.Firebrick), _surface.CancelCrop, "Esc");
+        _cropCancel = AddButton(_top, "editor.cropCancel", Icons.Glyph(Icons.Cancel, _iconSize, p.Accent), _surface.CancelCrop, "Esc");
         AddButton(_top, "editor.resize", Icons.Glyph(Icons.Resize, _iconSize, _ink), ResizeImage, "Z");
         AddButton(_top, "editor.rotateLeft", Icons.Glyph(Icons.Rotate, _iconSize, _ink, mirror: true), () => _surface.RotateImage(false), "Ctrl+,");
         AddButton(_top, "editor.rotateRight", Icons.Glyph(Icons.Rotate, _iconSize, _ink), () => _surface.RotateImage(true), "Ctrl+.");
@@ -134,6 +142,16 @@ internal sealed class EditorForm : Form
         AddButton(_top, "editor.insertImage", Icons.Glyph(Icons.Picture, _iconSize, _ink), InsertImage);
         _top.Items.Add(new ToolStripSeparator());
         AddButton(_top, "editor.ocr", Icons.Ocr(_iconSize, _ink), () => _ = RecognizeTextAsync(), "Ctrl+T");
+
+        // Barra compatta: solo icone (il nome è nel suggerimento), un po' di aria attorno
+        _top.Padding = new Padding(6 * DeviceDpi / 96, 4 * DeviceDpi / 96, 6 * DeviceDpi / 96, 4 * DeviceDpi / 96);
+        foreach (var button in _top.Items.OfType<ToolStripButton>())
+        {
+            button.Margin = new Padding(1, 0, 1, 0);
+            if (ReferenceEquals(button, copyExit)) continue;
+            button.DisplayStyle = ToolStripItemDisplayStyle.Image;
+            button.Padding = new Padding(4 * DeviceDpi / 96);
+        }
     }
 
     private void BuildToolBar()
@@ -145,6 +163,7 @@ internal sealed class EditorForm : Form
             var button = AddButton(_toolBar, "tool." + tool, ToolIcon(tool), () => OnToolClick(kind),
                 key == Keys.Escape ? "Esc" : key.ToString(), showText: false);
             button.Margin = new Padding(2);
+            button.Padding = new Padding(3 * DeviceDpi / 96);
             if (Style.HasPresets(tool)) button.ToolTipText += Environment.NewLine + L.T("preset.tip");
             // ToolStripButton non genera Click col tasto destro: il pannello degli stili si apre qui
             button.MouseDown += (_, e) => _rightClick = e.Button == MouseButtons.Right;
@@ -156,10 +175,12 @@ internal sealed class EditorForm : Form
         }
     }
 
-    private Bitmap ToolIcon(ToolKind tool, string stepLabel = "1")
+    /// <param name="active">Lo strumento attivo ha il fondo d'accento: l'icona prende il colore del testo su accento.</param>
+    private Bitmap ToolIcon(ToolKind tool, string stepLabel = "1", bool active = false)
     {
-        var icon = Icons.Tool(tool, _toolIconSize, _ink, stepLabel);
-        return Style.HasPresets(tool) ? Icons.MarkCorner(icon, _ink) : icon;
+        var ink = active ? Theme.Current.AccentText : _ink;
+        var icon = Icons.Tool(tool, _toolIconSize, ink, stepLabel);
+        return Style.HasPresets(tool) ? Icons.MarkCorner(icon, ink) : icon;
     }
 
     /// <summary>Clic su uno strumento: lo sceglie; se è già attivo o col tasto destro apre gli stili rapidi. Il timbro apre il selettore.</summary>
@@ -297,7 +318,8 @@ internal sealed class EditorForm : Form
     private void BuildStatusBar()
     {
         _sizeStatus = new ToolStripStatusLabel();
-        _message = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft, IsLink = false };
+        _message = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft, IsLink = false,
+            LinkColor = Theme.Current.Accent, ActiveLinkColor = Theme.Current.Accent, VisitedLinkColor = Theme.Current.Accent };
         _message.Click += (_, _) =>
         {
             if (_savedPath is null) return;
@@ -396,7 +418,16 @@ internal sealed class EditorForm : Form
             _obfuscateSize.Value = Math.Clamp(style.Mode == ObfuscateMode.Pixelate ? style.PixelSize : style.BlurRadius, 2, 60);
             _stepStart.Value = Math.Clamp(_surface.StepStart, 0, 999);
 
-            foreach (var (tool, button) in _toolButtons) button.Checked = tool == _surface.Tool;
+            foreach (var (tool, button) in _toolButtons)
+            {
+                bool active = tool == _surface.Tool;
+                if (button.Checked == active) continue;
+                button.Checked = active;
+                button.Image?.Dispose();
+                button.Image = tool == ToolKind.Crop
+                    ? Icons.Glyph(Icons.Crop, _iconSize, active ? Theme.Current.AccentText : _ink)
+                    : ToolIcon(tool, _stepIconLabel.Length > 0 ? _stepIconLabel : "1", active);
+            }
             _undo.Enabled = _surface.CanUndo;
             _redo.Enabled = _surface.CanRedo;
             _cropAccept.Visible = _cropCancel.Visible = _surface.Tool == ToolKind.Crop;
@@ -407,7 +438,7 @@ internal sealed class EditorForm : Form
             {
                 _stepIconLabel = next;
                 _toolButtons[ToolKind.Step].Image?.Dispose();
-                _toolButtons[ToolKind.Step].Image = ToolIcon(ToolKind.Step, next);
+                _toolButtons[ToolKind.Step].Image = ToolIcon(ToolKind.Step, next, _surface.Tool == ToolKind.Step);
             }
 
             _sizeStatus.Text = $"{_surface.Image.Width} × {_surface.Image.Height} px";
@@ -460,6 +491,32 @@ internal sealed class EditorForm : Form
             height = Math.Max(height, area.Height * 7 / 10);
         }
         Bounds = new Rectangle(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height);
+    }
+
+    /// <summary>
+    /// La tela si è allargata: la finestra cresce (se deve seguire l'immagine e non è ingrandita)
+    /// e lo scorrimento compensa lo spostamento del contenuto, così ciò che si guardava resta fermo.
+    /// </summary>
+    private void OnCanvasGrown(Point offset)
+    {
+        var position = _scroll.AutoScrollPosition;
+        if (_app.Settings.EditorFitWindowToImage && WindowState == FormWindowState.Normal)
+        {
+            var area = Screen.FromControl(this).WorkingArea;
+            int chromeW = Width - _scroll.ClientSize.Width, chromeH = Height - _scroll.ClientSize.Height;
+            int width = Math.Max(Width, Math.Min(_surface.Width + chromeW + 24, area.Width * 9 / 10));
+            int height = Math.Max(Height, Math.Min(_surface.Height + chromeH + 24, area.Height * 9 / 10));
+            if (width != Width || height != Height)
+            {
+                int x = Math.Clamp(Left - (width - Width) / 2, area.Left, Math.Max(area.Left, area.Right - width));
+                int y = Math.Clamp(Top - (height - Height) / 2, area.Top, Math.Max(area.Top, area.Bottom - height));
+                Bounds = new Rectangle(x, y, width, height);
+            }
+        }
+        LayoutSurface();
+        _scroll.AutoScrollPosition = new Point(
+            -position.X + (int)Math.Round(offset.X * _surface.Zoom),
+            -position.Y + (int)Math.Round(offset.Y * _surface.Zoom));
     }
 
     private void LayoutSurface()
@@ -518,7 +575,8 @@ internal sealed class EditorForm : Form
         Close();
     }
 
-    private async Task SaveAsync(bool askName)
+    /// <returns>true se l'immagine è stata salvata.</returns>
+    private async Task<bool> SaveAsync(bool askName)
     {
         try
         {
@@ -541,16 +599,18 @@ internal sealed class EditorForm : Form
                 using var capture = new CaptureResult(new Bitmap(image), _title == L.T("editor.untitled") ? "" : _title, "", DateTime.Now);
                 path = await Destinations.SaveToFolderAsync(capture, _app);
             }
-            if (path is null || IsDisposed) return;
+            if (path is null || IsDisposed) return false;
             _filePath = path;
             _surface.Modified = false;
             ShowMessage(L.T("editor.savedIn", path), path);
             UpdateUi();
+            return true;
         }
         catch (Exception ex)
         {
             Log.Error("Salvataggio dall'editor fallito", ex);
             MessageBox.Show(this, ex.Message, L.T("dest.failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
         }
     }
 
@@ -797,6 +857,7 @@ internal sealed class EditorForm : Form
         switch (keyData)
         {
             case Keys.Control | Keys.Enter: CopyAndExit(); return true;
+            case Keys.Control | Keys.Shift | Keys.Enter: _ = SaveThenCloseAsync(); return true;
             case Keys.Control | Keys.S: _ = SaveAsync(false); return true;
             case Keys.Control | Keys.Shift | Keys.S: _ = SaveAsync(true); return true;
             case Keys.Control | Keys.Shift | Keys.C: CopyImage(); return true;
@@ -937,10 +998,10 @@ internal sealed class EditorForm : Form
         base.OnFormClosing(e);
     }
 
+    /// <summary>Salva (come Ctrl+S) e chiude l'editor; se il salvataggio non riesce o viene annullato, l'editor resta aperto.</summary>
     private async Task SaveThenCloseAsync()
     {
-        await SaveAsync(false);
-        if (!_surface.Modified && !IsDisposed) Close();
+        if (await SaveAsync(false) && !_surface.Modified && !IsDisposed) Close();
     }
 
     protected override void Dispose(bool disposing)

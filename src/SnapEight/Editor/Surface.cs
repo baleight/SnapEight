@@ -56,6 +56,8 @@ internal sealed class Surface : Control
     public event EventHandler<Point>? ContextRequested;
     /// <summary>Clic con lo strumento Timbro senza un timbro scelto: la finestra apre il selettore.</summary>
     public event EventHandler? StampRequested;
+    /// <summary>La tela si è allargata per contenere le immagini inserite; il punto è lo spostamento del contenuto.</summary>
+    public event EventHandler<Point>? CanvasGrown;
 
     public Surface(Bitmap image)
     {
@@ -185,10 +187,35 @@ internal sealed class Surface : Control
 
     private void Commit(string key, EditorState before)
     {
+        // L'allargamento della tela fa parte dello stesso passo: un Annulla toglie entrambe le cose
+        var grown = GrowCanvasToFit();
         _history.Push(new Edit(key, before, Snapshot()), Image);
         Modified = true;
+        if (grown is { } offset)
+        {
+            HideText();
+            CropArea = Tool == ToolKind.Crop ? FullImage : null;
+            UpdateSize();
+            CanvasGrown?.Invoke(this, offset);
+        }
         Invalidate();
         OnStateChanged();
+    }
+
+    /// <summary>
+    /// Allarga la tela (con una zona trasparente) finché contiene tutti gli oggetti (<see cref="Drawable.ContentBounds"/>). Non la restringe mai.
+    /// Restituisce di quanto si è spostato il contenuto verso destra e verso il basso, o null se non è cambiato nulla.
+    /// </summary>
+    private Point? GrowCanvasToFit()
+    {
+        var target = ImageOps.CanvasToFit(Image.Size, Items.Select(item => item.ContentBounds));
+        if (target.Size == Image.Size) return null;
+        var offset = new Point(-target.X, -target.Y);
+        App.Log.Info($"Tela allargata da {Image.Width}x{Image.Height} a {target.Width}x{target.Height}");
+        Image = ImageOps.ExpandCanvas(Image, target.Size, offset);
+        _imageVersion++;
+        if (offset != Point.Empty) Items.ForEach(item => item.Map(p => new PointF(p.X + offset.X, p.Y + offset.Y)));
+        return offset;
     }
 
     private void Restore(EditorState state)

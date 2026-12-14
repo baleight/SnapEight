@@ -5,10 +5,10 @@ namespace SnapEight.Output;
 /// <summary>Lettura e scrittura dei file immagine e formati degli appunti.</summary>
 internal static class ImageWriter
 {
-    public static readonly string[] Formats = ["png", "jpg", "bmp", "gif", "tiff"];
+    public static readonly string[] Formats = ["png", "jpg", "bmp", "gif", "tiff", "pdf"];
 
     public const string OpenFilter = "Immagini|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff|Tutti i file|*.*";
-    public const string SaveFilter = "PNG|*.png|JPEG|*.jpg|BMP|*.bmp|GIF|*.gif|TIFF|*.tiff";
+    public const string SaveFilter = "PNG|*.png|JPEG|*.jpg|BMP|*.bmp|GIF|*.gif|TIFF|*.tiff|PDF|*.pdf";
 
     public static string NormalizeFormat(string? format)
     {
@@ -41,6 +41,7 @@ internal static class ImageWriter
                 break;
             case "gif": image.Save(path, ImageFormat.Gif); break;
             case "tiff": image.Save(path, ImageFormat.Tiff); break;
+            case "pdf": PdfWriter.Save(image, path); break;
             default: image.Save(path, ImageFormat.Png); break;
         }
     }
@@ -115,6 +116,46 @@ internal static class ImageWriter
         }
         return null;
     }
+
+    /// <summary>I file immagine di un trascinamento o degli appunti (elenco di file di Esplora file).</summary>
+    public static string[] ImageFiles(IDataObject? data) =>
+        data?.GetData(DataFormats.FileDrop) is string[] files ? [.. files.Where(f => IsImageFile(f) && File.Exists(f))] : [];
+
+    /// <summary>
+    /// Un'immagine che non è un file: PNG o bitmap (appunti, Word, app moderne) oppure il contenuto
+    /// di un file virtuale (immagine trascinata da un browser).
+    /// </summary>
+    public static Bitmap? ImageFromData(IDataObject? data)
+    {
+        if (data is null) return null;
+        try
+        {
+            foreach (string format in (string[])["PNG", "FileContents"])
+            {
+                if (data.GetDataPresent(format) && data.GetData(format) is Stream stream)
+                {
+                    using (stream)
+                    using (var source = Image.FromStream(stream))
+                    {
+                        return ToArgb(source);
+                    }
+                }
+            }
+            if (data.GetDataPresent(DataFormats.Bitmap) && data.GetData(DataFormats.Bitmap) is Image bitmap)
+            {
+                using (bitmap) return ToArgb(bitmap);
+            }
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or ArgumentException or IOException)
+        {
+            App.Log.Error("Lettura dell'immagine trascinata fallita", ex);
+        }
+        return null;
+    }
+
+    /// <summary>Vero se i dati contengono qualcosa che <see cref="ImageFiles"/> o <see cref="ImageFromData"/> sa leggere.</summary>
+    public static bool HasImage(IDataObject? data) =>
+        data is not null && (ImageFiles(data).Length > 0 || data.GetDataPresent("PNG") || data.GetDataPresent(DataFormats.Bitmap) || data.GetDataPresent("FileContents"));
 
     public static bool IsImageFile(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif" or ".tif" or ".tiff";

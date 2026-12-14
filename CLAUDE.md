@@ -28,7 +28,7 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 
 | Cartella | Contenuto |
 |---|---|
-| `App/` | `AppController` (comandi, hotkey, tray), `HistoryForm` (storico catture), istanza singola, log, avvio automatico |
+| `App/` | `AppController` (comandi, hotkey, tray), `Theme` e `ThemedRenderer` (colori e disegno di barre e menu), `HistoryForm` (storico catture), istanza singola, log, avvio automatico |
 | `Capture/` | `ScreenGrabber`, `WindowFinder`, `CaptureController`, `Overlay/SelectionOverlay` |
 | `Output/` | Destinazioni, modello del nome file, lettura e scrittura immagini, appunti |
 | `Editor/` | `EditorForm`, `Surface`, oggetti (`Drawables.cs`), `UndoStack`, `ImageOps` |
@@ -42,6 +42,9 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   Si ridisegnano solo i rettangoli cambiati (`UpdateVisual`).
 - **Cronologia dell'editor:** ogni passo tiene una copia dell'elenco degli oggetti (`EditorState`); le bitmap solo nei passi
   che cambiano l'immagine. Ogni modifica passa da `Surface.Apply(chiave, azione)`; chiavi uguali consecutive si uniscono.
+- **Tela che si allarga:** `Surface.Commit` chiama `GrowCanvasToFit`: se un oggetto esce dalla tela (`Drawable.ContentBounds`: inserito, disegnato,
+  incollato, spostato, ridimensionato; esclusi evidenziatore e offuscamento) la tela cresce con una zona trasparente e tutti gli oggetti si spostano; non si restringe mai. È lo stesso passo di cronologia;
+  `CanvasGrown` fa compensare lo scroll a `EditorForm`.
 - **Evidenziatore, offuscamento e lente** lavorano solo sull'immagine di sfondo, non sugli altri oggetti.
 - **Stili rapidi:** `Style.DefaultPresets` (di fabbrica) e `AppSettings.ToolPresets` (quelli dell'utente). Le anteprime di `PresetPanel`
   disegnano un oggetto campione col suo `Draw`: un nuovo stile o strumento compare corretto senza icone da preparare.
@@ -54,7 +57,15 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Pannello senza bordo in basso a destra che sale dal bordo
   con un'animazione e si chiude perdendo il fuoco; lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
-  le miniature si preparano in background e restano in cache finché il pannello è aperto.
+  le miniature si preparano in background e restano in cache finché il pannello è aperto. Si importano immagini trascinandole o con Ctrl+V
+  (`Destinations.ImportFile`); se il fuoco va a un'altra finestra col tasto premuto, la chiusura aspetta il rilascio (può essere un trascinamento).
+- **Default:** destinazioni File + Appunti, cursore escluso. `AppSettings.DefaultsVersion` + `MigrateDefaults` aggiornano una volta le configurazioni vecchie.
+- **PDF:** `Output/PdfWriter.cs`, scritto a mano (una pagina, RGB + `ZLibStream`); è un formato di `ImageWriter` solo in scrittura.
+- **Tema ("scuro professionale"):** `App/Theme.cs` ha le due palette (chiara e scura, accento corallo) e `Theme.Current`; `AppSettings.Theme` è
+  `System | Light | Dark`. `Theme.Apply` chiama `Application.SetColorMode` (controlli standard scuri) e imposta `ThemedRenderer` come renderer
+  globale di barre e menu. Ogni finestra chiama `Theme.StyleWindow` (e `Theme.StyleControls` per pulsanti e caselle) quando si crea:
+  le finestre già aperte non cambiano tema. Niente `SystemColors` nel codice nuovo: si usano i colori di `Theme.Current`.
+  Le impostazioni non hanno più schede: `SettingsPanel` ha la navigazione a sinistra (`NavItem`), in alto nella versione `compact` dello storico.
 - **Aggiornamenti:** `UpdateChecker` legge l'ultima release di `baleight/SnapEight` su GitHub, 20 s dopo l'avvio e al massimo una volta al giorno
   (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe`
   e lo avvia con `/SILENT`. Per ogni release va allegato l'installer con quel nome.

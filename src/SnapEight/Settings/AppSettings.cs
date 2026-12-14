@@ -11,6 +11,8 @@ internal sealed class AppSettings
     public string Language { get; set; } = "it";
     public bool AskedPrintScreenKey { get; set; }
     public string TrayDoubleClick { get; set; } = "OpenFolder";
+    /// <summary>System (segue Windows) | Light | Dark</summary>
+    public string Theme { get; set; } = "System";
 
     // Hotkey
     public string HotkeyRegion { get; set; } = "PrintScreen";
@@ -20,7 +22,7 @@ internal sealed class AppSettings
     public string HotkeyOcr { get; set; } = "Ctrl+Shift+PrintScreen";
 
     // Cattura
-    public bool CaptureMousePointer { get; set; } = true;
+    public bool CaptureMousePointer { get; set; }
     public int CaptureDelayMs { get; set; }
     public bool PlayCameraSound { get; set; }
     public bool ShowMagnifier { get; set; } = true;
@@ -36,7 +38,9 @@ internal sealed class AppSettings
 
     // Output
     /// <summary>Picker | Editor | File | SaveAs | Clipboard | Ocr</summary>
-    public List<string> Destinations { get; set; } = ["Picker"];
+    public List<string> Destinations { get; set; } = [.. DefaultDestinations];
+    /// <summary>Destinazioni predefinite: salva nella cartella catture (quella dello storico) e copia negli appunti.</summary>
+    [JsonIgnore] public static readonly string[] DefaultDestinations = ["File", "Clipboard"];
     public string OutputFolder { get; set; } = "";
     public string FileNameTemplate { get; set; } = "{yyyy}-{MM}-{dd}_{HH}{mm}{ss}_{title}";
     /// <summary>png | jpg | bmp | gif | tiff</summary>
@@ -65,6 +69,10 @@ internal sealed class AppSettings
     /// <summary>Controlla all'avvio (al massimo una volta al giorno) se c'è una versione nuova.</summary>
     public bool CheckForUpdates { get; set; } = true;
     public string LastUpdateCheck { get; set; } = "";
+
+    /// <summary>Versione dei valori predefiniti già applicati: serve a migrare una volta sola le configurazioni vecchie.</summary>
+    public int DefaultsVersion { get; set; }
+    private const int CurrentDefaultsVersion = 1;
 
     [JsonIgnore] public string FilePath { get; private set; } = "";
     [JsonIgnore] public bool Portable { get; private set; }
@@ -119,13 +127,28 @@ internal sealed class AppSettings
             Log.Error("Impostazioni illeggibili, uso i valori predefiniti: " + path, ex);
         }
 
-        settings ??= new AppSettings();
+        // Un file nuovo nasce già con i valori predefiniti attuali: niente da migrare
+        settings ??= new AppSettings { DefaultsVersion = CurrentDefaultsVersion };
         settings.FilePath = path;
         settings.Portable = portable;
         settings.JpegQuality = Math.Clamp(settings.JpegQuality, 1, 100);
         settings.StampScale = Math.Clamp(settings.StampScale, 50, 300);
-        if (settings.Destinations.Count == 0) settings.Destinations.Add("Picker");
+        if (settings.Destinations.Count == 0) settings.Destinations.AddRange(DefaultDestinations);
+        if (settings.MigrateDefaults()) settings.Save();
         return settings;
+    }
+
+    /// <summary>Versione 1: chi aveva ancora solo il menu di scelta passa a salva + copia, e il puntatore non si cattura più di default.</summary>
+    internal bool MigrateDefaults()
+    {
+        if (DefaultsVersion >= CurrentDefaultsVersion) return false;
+        if (DefaultsVersion < 1)
+        {
+            if (Destinations is [var only] && only.Equals("Picker", StringComparison.OrdinalIgnoreCase)) Destinations = [.. DefaultDestinations];
+            CaptureMousePointer = false;
+        }
+        DefaultsVersion = CurrentDefaultsVersion;
+        return true;
     }
 
     public void Save()

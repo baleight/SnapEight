@@ -8,6 +8,9 @@ internal static class Icons
 {
     private static readonly string GlyphFont = FontExists("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
 
+    /// <summary>Salva ed esci (dischetto con la freccia verso il basso).</summary>
+    public const string SaveExit = "\uE78C";
+
     public const string Accept = "", Cancel = "", Save = "", SaveAs = "", Copy = "",
         Undo = "", Redo = "", Crop = "", Rotate = "", Resize = "";
 

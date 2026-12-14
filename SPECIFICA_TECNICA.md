@@ -153,22 +153,22 @@ Riferimenti: `CaptureWindow.xaml.cs` in Greenshot e `docs\vNext\capture-user-gui
 | **Salva su file** (senza dialogo) | Cartella e modello di nome dalle impostazioni | **P0** |
 | **Salva con nome** | Dialogo standard | **P0** |
 | **Appunti** | Formati **PNG + DIB** (default Greenshot), per la compatibilità con Office e con il browser. Opzione per copiare il percorso del file dopo il salvataggio. | **P0** |
-| **Picker** | Menu a comparsa dopo la cattura con tutte le destinazioni, ognuna con una lettera di scelta rapida. È il default di Greenshot. | **P0** |
+| **Picker** | Menu a comparsa dopo la cattura con tutte le destinazioni, ognuna con una lettera di scelta rapida. | **P0** |
 | Stampa | Opzioni: adatta, centra, ruota, scala di grigi | P1 |
 | Email (MAPI) | `MAPISendMail` con allegato | P2 |
 | Condivisione Windows | Share UI | P2 |
 | OCR verso gli appunti | Windows OCR | P1 |
 | Visualizzatore "pin" | Finestra sempre in primo piano con la cattura | P2 |
-| PDF | Greenshot ha uno scrittore PDF minimale fatto in casa (immagine RGB + zlib). Screenpresso genera documenti PDF/DOCX/HTML da più immagini con didascalie. | P2 |
+| PDF | Formato di salvataggio (§2.5): una pagina grande quanto l'immagine, scritta a mano in `PdfWriter` (RGB + zlib, senza perdita). Documenti da più immagini: vedi §2.7. | **Fatto** |
 | Comando esterno | Lancia un programma con il file come argomento | P2 |
 | Office, Jira/Confluence, Box, Dropbox, upload personalizzato, ricerca immagine, Publish cloud | Plugin di Greenshot e pulsante "Publier" di Screenpresso | ✗ |
 
-È possibile impostare più destinazioni insieme (per esempio File + Appunti), come fa Greenshot con `OutputDestinations`.
+È possibile impostare più destinazioni insieme. **Default: File + Appunti** (la cattura finisce nella cartella dello storico ed è subito incollabile). Le configurazioni vecchie con solo Picker passano una volta a File + Appunti (`AppSettings.MigrateDefaults`).
 
 ### 2.5 Output: formati, nomi file, qualità
 
 **Formati di salvataggio**
-- PNG (default), JPG, BMP, GIF, TIFF: **P0**.
+- PNG (default), JPG, BMP, GIF, TIFF, PDF: **P0**. Il PDF si scrive soltanto: non si riapre e non compare nello storico.
 - WebP, ICO: P2.
 
 **Formato progetto** (immagine + oggetti modificabili): **P1**.
@@ -328,7 +328,7 @@ Si possono trascinare file nell'editor.
 
 | Funzione | Dettaglio | Priorità |
 |---|---|---|
-| Galleria delle ultime catture | Finestra o pannello con le miniature delle catture nella cartella di output, ordinate per data. Doppio clic apre l'editor; trascinamento verso altre app (Outlook, Teams, Word); clic destro per copia, elimina, rinomina, apri cartella. | P1 |
+| Galleria delle ultime catture | Finestra o pannello con le miniature delle catture nella cartella di output, ordinate per data. Doppio clic apre l'editor; trascinamento verso altre app (Outlook, Teams, Word); clic destro per copia, elimina, rinomina, apri cartella. Si aggiungono immagini trascinandole sul pannello (file, immagini dal browser) o con Ctrl+V: i file si copiano col loro nome, le immagini si salvano come una cattura. | P1 |
 | Apri l'ultima cattura nell'editor | Voce del tray | P1 |
 | Generatore di documenti | Si selezionano N catture, si aggiungono titolo e didascalia per ognuna, poi si esporta in HTML (semplice) o PDF. Il DOCX richiede librerie esterne. | P2 |
 
@@ -347,7 +347,7 @@ Una finestra con poche schede. In Greenshot ce ne sono 10, più le policy di sis
 | Scheda | Opzioni |
 |---|---|
 | Generale | Lingua, avvio con Windows, tema chiaro o scuro, controllo aggiornamenti |
-| Cattura | Includi il cursore, ritardo, suono, schermo congelato o live, lente sì o no, opacità della lente |
+| Cattura | Includi il cursore (spento di default), ritardo, suono, schermo congelato o live, lente sì o no, opacità della lente |
 | Hotkey | 4 o 5 campi per catturare le combinazioni di tasti, con verifica dei conflitti |
 | Output | Destinazioni predefinite, cartella, modello del nome, formato, qualità JPEG, comportamento se il file esiste, copia il percorso negli appunti |
 | Editor | Apri a dimensione dell'immagine, schede o finestre, colori e spessori predefiniti |

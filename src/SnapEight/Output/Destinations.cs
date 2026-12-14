@@ -144,6 +144,23 @@ internal static class Destinations
         Log.Info($"Copiato negli appunti {image.Width}x{image.Height}");
     }
 
+    /// <summary>
+    /// Copia un file immagine nella cartella col suo nome (numerato se esiste già) e lo data adesso,
+    /// così compare in cima allo storico. Un file che è già nella cartella resta com'è.
+    /// </summary>
+    public static string ImportFile(string source, string folder)
+    {
+        string full = Path.GetFullPath(source);
+        if (string.Equals(Path.GetDirectoryName(full), Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            return full;
+        Directory.CreateDirectory(folder);
+        string target = FileNameTemplate.NextFreePath(Path.Combine(folder, Path.GetFileName(full)));
+        File.Copy(full, target);
+        File.SetLastWriteTime(target, DateTime.Now);
+        Log.Info($"Importato nello storico: {full} -> {target}");
+        return target;
+    }
+
     public static void ShowInExplorer(string path)
     {
         if (!File.Exists(path)) return;

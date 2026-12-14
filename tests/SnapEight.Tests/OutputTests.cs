@@ -66,7 +66,8 @@ public class FileNameTemplateTests
         {
             using var image = new Bitmap(40, 30);
             using (var g = Graphics.FromImage(image)) g.Clear(Color.SteelBlue);
-            foreach (string format in ImageWriter.Formats)
+            // Il PDF si scrive soltanto: ha i suoi test
+            foreach (string format in ImageWriter.Formats.Where(f => f != "pdf"))
             {
                 string path = Path.Combine(folder, "sub", "test." + format);
                 ImageWriter.Save(image, path, 80);

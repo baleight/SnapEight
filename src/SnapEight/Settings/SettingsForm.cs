@@ -2,6 +2,7 @@ using System.Diagnostics;
 using SnapEight.App;
 using SnapEight.Localization;
 using SnapEight.Ocr;
+using SnapEight.Editor;
 using SnapEight.Output;
 
 namespace SnapEight.Settings;
@@ -22,7 +23,8 @@ internal sealed class SettingsForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 400);
+        ClientSize = new Size(640, 420);
+        Theme.StyleWindow(this);
 
         Panel = new SettingsPanel(settings);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
@@ -34,6 +36,7 @@ internal sealed class SettingsForm : Form
         Controls.Add(buttons);
         AcceptButton = ok;
         CancelButton = cancel;
+        Theme.StyleControls(this, ok);
     }
 }
 
@@ -46,14 +49,41 @@ internal sealed class SettingsPanel : UserControl
     private static readonly string[] DoubleClickIds = ["OpenFolder", "Region", "Settings"];
 
     private readonly AppSettings _settings;
-    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill, Multiline = true };
+    private readonly bool _compact;
+    private readonly FlowLayoutPanel _nav = new() { WrapContents = true, BackColor = Theme.Current.Bar };
+    private readonly Panel _host = new() { Dock = DockStyle.Fill };
+    private readonly List<(NavItem Item, Control Page)> _pages = [];
     private readonly List<Action> _apply = [];
     private TableLayoutPanel _page = null!;
 
-    public SettingsPanel(AppSettings settings)
+    /// <param name="compact">Poco spazio in larghezza (pannello dello storico): le sezioni stanno in una riga in alto invece che a sinistra.</param>
+    public SettingsPanel(AppSettings settings, bool compact = false)
     {
         _settings = settings;
+        _compact = compact;
         Dock = DockStyle.Fill;
+        BackColor = Theme.Current.Background;
+        ForeColor = Theme.Current.Text;
+
+        if (compact)
+        {
+            _nav.Dock = DockStyle.Top;
+            _nav.AutoSize = true;
+            _nav.Padding = new Padding(6, 4, 6, 4);
+        }
+        else
+        {
+            _nav.Dock = DockStyle.Left;
+            _nav.Width = 156;
+            _nav.FlowDirection = FlowDirection.TopDown;
+            _nav.WrapContents = false;
+            _nav.Padding = new Padding(8, 10, 8, 8);
+            // Le voci sono larghe quanto la colonna
+            _nav.Layout += (_, _) =>
+            {
+                foreach (Control item in _nav.Controls) item.Width = _nav.ClientSize.Width - _nav.Padding.Horizontal;
+            };
+        }
 
         BuildGeneral();
         BuildCapture();
@@ -61,7 +91,31 @@ internal sealed class SettingsPanel : UserControl
         BuildOutput();
         BuildOcr();
         BuildAbout();
-        Controls.Add(_tabs);
+        Controls.Add(_host);
+        Controls.Add(_nav);
+        Theme.StyleControls(_host);
+        ShowPage(0);
+    }
+
+    private void ShowPage(int index)
+    {
+        for (int i = 0; i < _pages.Count; i++)
+        {
+            _pages[i].Page.Visible = i == index;
+            _pages[i].Item.Active = i == index;
+        }
+    }
+
+    /// <summary>Con Ctrl+Tab e Ctrl+Maiusc+Tab si passa da una sezione all'altra, come con le schede.</summary>
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData is (Keys.Control | Keys.Tab) or (Keys.Control | Keys.Shift | Keys.Tab))
+        {
+            int current = Math.Max(0, _pages.FindIndex(p => p.Item.Active));
+            ShowPage((current + (keyData.HasFlag(Keys.Shift) ? _pages.Count - 1 : 1)) % _pages.Count);
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     /// <summary>Copia i valori dei controlli nelle impostazioni (da chiamare dopo OK).</summary>
@@ -69,14 +123,17 @@ internal sealed class SettingsPanel : UserControl
 
     // ---- costruzione delle schede ----------------------------------------------------------
 
-    private void NewPage(string key)
+    private void NewPage(string key, string glyph)
     {
-        _page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(10), AutoScroll = true };
+        _page = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(14, 10, 10, 10), AutoScroll = true, Visible = false };
         _page.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var tab = new TabPage(L.T(key)) { UseVisualStyleBackColor = true };
-        tab.Controls.Add(_page);
-        _tabs.TabPages.Add(tab);
+        int index = _pages.Count;
+        var item = new NavItem(L.T(key), _compact ? "" : glyph) { AutoSize = _compact };
+        item.Click += (_, _) => ShowPage(index);
+        _nav.Controls.Add(item);
+        _host.Controls.Add(_page);
+        _pages.Add((item, _page));
     }
 
     private T AddRow<T>(string labelKey, T control) where T : Control
@@ -128,8 +185,10 @@ internal sealed class SettingsPanel : UserControl
 
     private void BuildGeneral()
     {
-        NewPage("settings.general");
+        NewPage("settings.general", "\uE713");
         AddChoice("settings.language", ["it", "en"], ["Italiano", "English"], _settings.Language, v => _settings.Language = v);
+        AddChoice("settings.theme", ["System", "Light", "Dark"], [L.T("settings.themeSystem"), L.T("settings.themeLight"), L.T("settings.themeDark")],
+            _settings.Theme, v => _settings.Theme = v);
         bool autostart = false;
         try { autostart = Autostart.Enabled; }
         catch (Exception ex) { Log.Error("Lettura dell'avvio automatico fallita", ex); }
@@ -147,7 +206,7 @@ internal sealed class SettingsPanel : UserControl
 
     private void BuildCapture()
     {
-        NewPage("settings.capture");
+        NewPage("settings.capture", "\uE722");
         AddCheck("settings.cursor", _settings.CaptureMousePointer, v => _settings.CaptureMousePointer = v);
         AddCheck("settings.magnifier", _settings.ShowMagnifier, v => _settings.ShowMagnifier = v);
         AddCheck("settings.sound", _settings.PlayCameraSound, v => _settings.PlayCameraSound = v);
@@ -160,7 +219,7 @@ internal sealed class SettingsPanel : UserControl
 
     private void BuildHotkeys()
     {
-        NewPage("settings.hotkeys");
+        NewPage("settings.hotkeys", "\uE765");
         var boxes = new List<TextBox>
         {
             AddHotkey("tray.region", _settings.HotkeyRegion, v => _settings.HotkeyRegion = v),
@@ -169,7 +228,7 @@ internal sealed class SettingsPanel : UserControl
             AddHotkey("tray.lastRegion", _settings.HotkeyLastRegion, v => _settings.HotkeyLastRegion = v),
             AddHotkey("tray.text", _settings.HotkeyOcr, v => _settings.HotkeyOcr = v),
         };
-        var warning = AddRow("", new Label { AutoSize = true, MaximumSize = new Size(320, 0), ForeColor = Color.Firebrick, Margin = new Padding(3, 6, 3, 6) });
+        var warning = AddRow("", new Label { AutoSize = true, MaximumSize = new Size(320, 0), ForeColor = Theme.Current.Accent, Margin = new Padding(3, 6, 3, 6) });
         void Check()
         {
             var duplicate = boxes.Where(b => b.Text.Length > 0).GroupBy(b => b.Text).FirstOrDefault(g => g.Count() > 1);
@@ -182,7 +241,7 @@ internal sealed class SettingsPanel : UserControl
     /// <summary>Casella che registra la combinazione premuta; Canc o Backspace la svuotano.</summary>
     private TextBox AddHotkey(string labelKey, string value, Action<string> apply)
     {
-        var box = AddRow(labelKey, new TextBox { ReadOnly = true, Width = 180, BackColor = SystemColors.Window, Tag = Hotkey.Parse(value).ToString() });
+        var box = AddRow(labelKey, new TextBox { ReadOnly = true, Width = 180, Tag = Hotkey.Parse(value).ToString() });
         box.Text = Hotkey.Parse(value).ToDisplay(L.Language);
 
         void Set(Hotkey hotkey)
@@ -207,7 +266,7 @@ internal sealed class SettingsPanel : UserControl
 
     private void BuildOutput()
     {
-        NewPage("settings.output");
+        NewPage("settings.output", "\uE74E");
         var destinations = AddRow("settings.destinations", new CheckedListBox { CheckOnClick = true, IntegralHeight = false, Height = 104, Width = 210 });
         foreach (string id in DestinationIds)
         {
@@ -216,7 +275,7 @@ internal sealed class SettingsPanel : UserControl
         _apply.Add(() =>
         {
             var chosen = DestinationIds.Where((_, i) => destinations.GetItemChecked(i)).ToList();
-            _settings.Destinations = chosen.Count > 0 ? chosen : ["Picker"];
+            _settings.Destinations = chosen.Count > 0 ? chosen : [.. AppSettings.DefaultDestinations];
         });
 
         var folderRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
@@ -245,7 +304,7 @@ internal sealed class SettingsPanel : UserControl
         template.TextChanged += (_, _) => UpdatePreview();
         UpdatePreview();
 
-        AddChoice("settings.format", ImageWriter.Formats, ["PNG", "JPEG", "BMP", "GIF", "TIFF"], ImageWriter.NormalizeFormat(_settings.Format), v => _settings.Format = v);
+        AddChoice("settings.format", ImageWriter.Formats, ["PNG", "JPEG", "BMP", "GIF", "TIFF", "PDF"], ImageWriter.NormalizeFormat(_settings.Format), v => _settings.Format = v);
         AddNumber("settings.jpegQuality", 1, 100, _settings.JpegQuality, 5, v => _settings.JpegQuality = v);
         AddChoice("settings.fileExists", FileExistsIds, [L.T("settings.existsNumber"), L.T("settings.existsOverwrite"), L.T("settings.existsAsk")],
             _settings.FileExists, v => _settings.FileExists = v);
@@ -254,7 +313,7 @@ internal sealed class SettingsPanel : UserControl
 
     private void BuildOcr()
     {
-        NewPage("settings.ocr");
+        NewPage("settings.ocr", "\uE8D2");
         var languages = WindowsOcr.AvailableLanguages();
         string[] ids = ["", .. languages.Select(l => l.Tag)];
         string[] names = [L.T("settings.ocrAuto"), .. languages.Select(l => $"{l.Name} ({l.Tag})")];
@@ -267,7 +326,7 @@ internal sealed class SettingsPanel : UserControl
 
     private void BuildAbout()
     {
-        NewPage("settings.about");
+        NewPage("settings.about", "\uE946");
         AddRow("", new Label { Text = "SnapEight", AutoSize = true, Font = new Font(Font.FontFamily, Font.Size + 5, FontStyle.Bold), Margin = new Padding(3, 3, 3, 0) });
         AddRow("", new Label { Text = L.T("about.tagline"), AutoSize = true, MaximumSize = new Size(320, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 0, 3, 10) });
         AddRow("about.version", new Label { Text = UpdateChecker.CurrentVersion().ToString(), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) });
@@ -300,12 +359,71 @@ internal sealed class SettingsPanel : UserControl
 
     private static LinkLabel Link(string text, string target)
     {
-        var link = new LinkLabel { Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) };
+        var link = new LinkLabel { Text = text, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7),
+            LinkColor = Theme.Current.Accent, ActiveLinkColor = Theme.Current.Accent, VisitedLinkColor = Theme.Current.Accent };
         link.LinkClicked += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
             catch (Exception ex) { Log.Error("Apertura del collegamento fallita", ex); }
         };
         return link;
+    }
+}
+
+/// <summary>Una voce della navigazione delle impostazioni: icona, testo, fondo arrotondato quando è attiva o sotto il mouse.</summary>
+internal sealed class NavItem : Control
+{
+    private readonly string _glyph;
+    private bool _active, _hover;
+
+    public NavItem(string text, string glyph)
+    {
+        Text = text;
+        _glyph = glyph;
+        Font = SystemFonts.MessageBoxFont;
+        Margin = new Padding(1);
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        Size = GetPreferredSize(Size.Empty);
+    }
+
+    public bool Active
+    {
+        get => _active;
+        set { _active = value; Invalidate(); }
+    }
+
+    private int Unit(int value) => value * DeviceDpi / 96;
+
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        var text = TextRenderer.MeasureText(Text, Font);
+        int icon = _glyph.Length > 0 ? Unit(26) : 0;
+        return new Size(text.Width + icon + Unit(18), text.Height + Unit(14));
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var p = Theme.Current;
+        var g = e.Graphics;
+        g.Clear(p.Bar);
+        var area = new RectangleF(0, 0, Width, Height);
+        if (_active) Theme.FillRound(g, p.Accent, area, Unit(6));
+        else if (_hover) Theme.FillRound(g, p.Hover, area, Unit(6));
+        var ink = _active ? p.AccentText : p.Text;
+        int x = Unit(9);
+        if (_glyph.Length > 0)
+        {
+            int size = Unit(18);
+            using var icon = Icons.Glyph(_glyph, size, ink);
+            g.DrawImageUnscaled(icon, x, (Height - size) / 2);
+            x += Unit(26);
+        }
+        TextRenderer.DrawText(g, Text, Font, new Rectangle(x, 0, Width - x, Height), ink,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
     }
 }

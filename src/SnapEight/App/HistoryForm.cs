@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using Microsoft.VisualBasic.FileIO;
+using SnapEight.Capture;
 using SnapEight.Editor;
 using SnapEight.Localization;
 using SnapEight.Output;
@@ -16,10 +17,10 @@ internal sealed class HistoryForm : Form
 
     // Glifi del font di icone di Windows
     private const string GlyphFolder = "", GlyphRefresh = "", GlyphSettings = "",
-        GlyphClose = "", GlyphExit = "";
+        GlyphClose = "";
 
     private readonly AppController _app;
-    private readonly ToolStrip _top = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top, RenderMode = ToolStripRenderMode.System };
+    private readonly ToolStrip _top = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
     private readonly ListView _list = new()
     {
         Dock = DockStyle.Fill,
@@ -32,7 +33,7 @@ internal sealed class HistoryForm : Form
         ShowItemToolTips = true,
     };
     private readonly ImageList _thumbs = new() { ColorDepth = ColorDepth.Depth32Bit };
-    private readonly Label _empty = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = SystemColors.GrayText, Visible = false };
+    private readonly Label _empty = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Visible = false };
     private readonly StatusStrip _status = new() { SizingGrip = false };
     private readonly ToolStripStatusLabel _statusText = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ContextMenuStrip _menu = new();
@@ -55,6 +56,14 @@ internal sealed class HistoryForm : Form
     private readonly Panel _settingsHost = new() { Dock = DockStyle.Fill, Visible = false };
     private SettingsPanel? _settingsPanel;
 
+    // Importazione con trascinamento: il clic in un'altra finestra toglie il fuoco al pannello prima che il trascinamento inizi
+    private readonly System.Windows.Forms.Timer _closeTimer = new() { Interval = 100 };
+    /// <summary>Vero mentre il pannello trascina i suoi file verso l'esterno: un rilascio su sé stesso non li duplica.</summary>
+    private bool _draggingOut;
+    /// <summary>Vero mentre un trascinamento accettabile è sopra il pannello.</summary>
+    private bool _dragInside;
+    private bool _importing;
+
     public HistoryForm(AppController app)
     {
         _app = app;
@@ -63,6 +72,11 @@ internal sealed class HistoryForm : Form
 
         Text = L.T("history.title");
         Icon = app.Tray.AppIcon;
+        Theme.StyleWindow(this, rounded: true);
+        _list.BackColor = _empty.BackColor = Theme.Current.Background;
+        _list.ForeColor = Theme.Current.Text;
+        _empty.ForeColor = Theme.Current.Muted;
+        _list.HandleCreated += (_, _) => Native.Dwm.SetScrollBarTheme(_list.Handle, Theme.Current.Dark);
         Font = SystemFonts.MessageBoxFont;
         KeyPreview = true;
         // Pannello senza bordo ancorato all'angolo in basso a destra, vicino all'orologio
@@ -88,6 +102,15 @@ internal sealed class HistoryForm : Form
         _list.ItemActivate += (_, _) => OpenSelected();
         _list.ItemDrag += (_, _) => DragSelected();
         _list.Controls.Add(_empty);
+        foreach (Control target in (Control[])[_list, _empty])
+        {
+            target.AllowDrop = true;
+            target.DragEnter += OnDragOver;
+            target.DragOver += OnDragOver;
+            target.DragLeave += (_, _) => _dragInside = false;
+            target.DragDrop += OnDragDrop;
+        }
+        _closeTimer.Tick += (_, _) => CloseAfterMouseUp();
 
         BuildToolBar(iconSize);
         BuildMenu();
@@ -136,7 +159,18 @@ internal sealed class HistoryForm : Form
     {
         base.OnDeactivate(e);
         // Con le impostazioni aperte il pannello resta: si esce con Salva o Annulla
-        if (!_busy && _settingsPanel is null && !IsDisposed && Visible) Close();
+        if (_busy || _importing || _settingsPanel is not null || IsDisposed || !Visible) return;
+        // Un clic in un'altra finestra può essere l'inizio di un trascinamento verso il pannello: si decide al rilascio
+        if ((MouseButtons & MouseButtons.Left) != 0) _closeTimer.Start();
+        else Close();
+    }
+
+    private void CloseAfterMouseUp()
+    {
+        // Tasto ancora premuto, o rilascio sopra il pannello non ancora consegnato: si aspetta
+        if ((MouseButtons & MouseButtons.Left) != 0 || _dragInside) return;
+        _closeTimer.Stop();
+        if (!IsDisposed && Visible && !ContainsFocus && !_busy && !_importing && _settingsPanel is null) Close();
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -151,7 +185,7 @@ internal sealed class HistoryForm : Form
     private void ShowSettingsPage()
     {
         if (_settingsPanel is not null || !_app.BeginSettingsEdit()) return;
-        _settingsPanel = new SettingsPanel(_app.Settings);
+        _settingsPanel = new SettingsPanel(_app.Settings, compact: true);
 
         var title = new Label { Text = L.T("settings.title"), Dock = DockStyle.Top, AutoSize = false, Height = 34 * DeviceDpi / 96,
             TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10 * DeviceDpi / 96, 0, 0, 0), Font = new Font(Font, FontStyle.Bold) };
@@ -162,6 +196,7 @@ internal sealed class HistoryForm : Form
         save.Click += (_, _) => CloseSettingsPage(save: true);
         buttons.Controls.Add(cancel);
         buttons.Controls.Add(save);
+        Theme.StyleControls(buttons, save);
 
         _settingsHost.Controls.Add(_settingsPanel);
         _settingsHost.Controls.Add(title);
@@ -176,21 +211,23 @@ internal sealed class HistoryForm : Form
         if (panel is null) return;
         _settingsPanel = null;
         string language = L.Language;
+        var palette = Theme.Current;
         _app.EndSettingsEdit(save ? panel : null);
 
         _settingsHost.Visible = false;
         foreach (Control c in _settingsHost.Controls.Cast<Control>().ToList()) c.Dispose();
         _settingsHost.Controls.Clear();
         _top.Visible = _list.Visible = _status.Visible = true;
-        // Se è cambiata la lingua i testi del pannello sono vecchi: si riapre da capo
-        if (!IsDisposed && !Disposing && language != L.Language) Close();
+        // Se è cambiata la lingua o il tema, testi e colori del pannello sono vecchi: si riapre da capo
+        if (!IsDisposed && !Disposing && (language != L.Language || palette != Theme.Current)) Close();
         else Activate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        e.Graphics.DrawRectangle(SystemPens.ControlDark, 0, 0, Width - 1, Height - 1);
+        using var border = new Pen(Theme.Current.Border);
+        e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
     }
 
     private void FitColumn() => _list.Columns[0].Width = Math.Max(50, _list.ClientSize.Width);
@@ -201,16 +238,26 @@ internal sealed class HistoryForm : Form
         var g = e.Graphics;
         var r = e.Bounds;
         bool selected = e.Item.Selected;
-        g.FillRectangle(selected ? SystemBrushes.Highlight : SystemBrushes.Window, r);
+        var p = Theme.Current;
+        using (var back = new SolidBrush(p.Background)) g.FillRectangle(back, r);
         int pad = 6 * DeviceDpi / 96;
+        if (selected)
+        {
+            // Riga scelta: fondo d'accento attenuato e barretta piena a sinistra
+            float radius = 6f * DeviceDpi / 96;
+            Theme.FillRound(g, p.Selected, new RectangleF(r.X + 3, r.Y + 1, r.Width - 6, r.Height - 2), radius);
+            Theme.FillRound(g, p.Accent, new RectangleF(r.X + 3, r.Y + r.Height / 4f, 3f * DeviceDpi / 96, r.Height / 2f), 1.5f * DeviceDpi / 96);
+        }
+        r.X += pad;
+        r.Width -= pad;
         if (e.Item.ImageIndex >= 0) _thumbs.Draw(g, r.X + pad, r.Y + (r.Height - _thumbs.ImageSize.Height) / 2, e.Item.ImageIndex);
         int x = r.X + pad * 2 + _thumbs.ImageSize.Width;
         var textArea = new Rectangle(x, r.Y, Math.Max(10, r.Right - x - pad), r.Height / 2);
         var detailArea = new Rectangle(x, r.Y + r.Height / 2, textArea.Width, r.Height / 2);
         var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Left;
-        TextRenderer.DrawText(g, e.Item.Text, Font, textArea, selected ? SystemColors.HighlightText : SystemColors.WindowText, flags | TextFormatFlags.Bottom);
+        TextRenderer.DrawText(g, e.Item.Text, Font, textArea, p.Text, flags | TextFormatFlags.Bottom);
         string detail = e.Item.SubItems.Count > 1 ? e.Item.SubItems[1].Text : "";
-        TextRenderer.DrawText(g, detail, Font, detailArea, selected ? SystemColors.HighlightText : SystemColors.GrayText, flags | TextFormatFlags.Top);
+        TextRenderer.DrawText(g, detail, Font, detailArea, p.Muted, flags | TextFormatFlags.Top);
     }
 
     // ---- costruzione ----------------------------------------------------------------------
@@ -218,20 +265,24 @@ internal sealed class HistoryForm : Form
     private void BuildToolBar(int iconSize)
     {
         _top.ImageScalingSize = new Size(iconSize, iconSize);
-        var ink = SystemColors.ControlText;
-        AddButton("history.openFolder", GlyphFolder, () => _app.Execute(AppCommand.OpenFolder));
-        AddButton("history.refresh", GlyphRefresh, Reload, "F5");
+        var ink = Theme.Current.Text;
+        int gap = 6 * DeviceDpi / 96;
+        _top.Padding = new Padding(gap, gap, gap, gap);
+        _top.Items.Add(new ToolStripLabel(L.T("history.heading")) { Font = new Font(Font, FontStyle.Bold), Margin = new Padding(gap, 0, 0, 0) });
+        // Gli elementi allineati a destra si dispongono da destra verso sinistra: il primo aggiunto è il più esterno
+        AddButton("history.close", GlyphClose, Close, "Esc");
         AddButton("history.settings", GlyphSettings, ShowSettingsPage);
-        // Gli elementi allineati a destra si dispongono da destra verso sinistra
-        AddButton("history.exit", GlyphExit, () => _app.Execute(AppCommand.Exit)).Alignment = ToolStripItemAlignment.Right;
-        AddButton("history.close", GlyphClose, Close, "Esc").Alignment = ToolStripItemAlignment.Right;
+        AddButton("history.refresh", GlyphRefresh, () => Reload(), "F5");
+        AddButton("history.openFolder", GlyphFolder, () => _app.Execute(AppCommand.OpenFolder));
 
         ToolStripButton AddButton(string key, string glyph, Action action, string shortcut = "")
         {
             string text = L.T(key);
             var button = new ToolStripButton(text, Icons.Glyph(glyph, iconSize, ink))
             {
-                TextImageRelation = TextImageRelation.ImageAboveText,
+                DisplayStyle = ToolStripItemDisplayStyle.Image,
+                Alignment = ToolStripItemAlignment.Right,
+                Padding = new Padding(4 * DeviceDpi / 96),
                 ToolTipText = shortcut.Length > 0 ? $"{text} ({shortcut})" : text,
                 AutoToolTip = false,
             };
@@ -265,7 +316,8 @@ internal sealed class HistoryForm : Form
     // ---- caricamento ----------------------------------------------------------------------
 
     /// <summary>Rilegge la cartella; le miniature mancanti o cambiate si preparano in background.</summary>
-    private void Reload()
+    /// <param name="select">File da selezionare al posto della selezione attuale (ad esempio quelli appena importati).</param>
+    private void Reload(IEnumerable<string>? select = null)
     {
         _reloadTimer.Stop();
         var old = _loading;
@@ -302,7 +354,7 @@ internal sealed class HistoryForm : Form
             Log.Error("Lettura della cartella catture fallita: " + folder, ex);
         }
 
-        var selected = SelectedPaths().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var selected = (select ?? SelectedPaths()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var missing = new List<(string Path, DateTime Stamp, ListViewItem Item)>();
         _list.BeginUpdate();
         _list.Items.Clear();
@@ -411,7 +463,7 @@ internal sealed class HistoryForm : Form
     {
         var result = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(result);
-        using var brush = new SolidBrush(Color.FromArgb(235, 235, 235));
+        using var brush = new SolidBrush(Theme.Current.Field);
         g.FillRectangle(brush, box.Width / 8, box.Height / 8, box.Width * 3 / 4, box.Height * 3 / 4);
         return result;
     }
@@ -504,7 +556,81 @@ internal sealed class HistoryForm : Form
     private void DragSelected()
     {
         string[] paths = SelectedPaths().ToArray();
-        if (paths.Length > 0) _list.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy);
+        if (paths.Length == 0) return;
+        _draggingOut = true;
+        try { _list.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy); }
+        finally { _draggingOut = false; }
+    }
+
+    // ---- importazione: trascina un'immagine sul pannello o incollala con Ctrl+V ----------------
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        bool accept = !_draggingOut && !_importing && _settingsPanel is null && ImageWriter.HasImage(e.Data);
+        e.Effect = accept ? DragDropEffects.Copy : DragDropEffects.None;
+        _dragInside = accept;
+    }
+
+    private async void OnDragDrop(object? sender, DragEventArgs e)
+    {
+        _dragInside = false;
+        if (_draggingOut || _importing || _settingsPanel is not null) return;
+        // I dati del trascinamento vanno letti subito, prima di qualunque attesa
+        string[] files = ImageWriter.ImageFiles(e.Data);
+        var image = files.Length == 0 ? ImageWriter.ImageFromData(e.Data) : null;
+        Activate();
+        await ImportAsync(files, image);
+    }
+
+    private async void PasteImages()
+    {
+        if (_importing) return;
+        string[] files = ImageWriter.ImageFiles(Clipboard.GetDataObject());
+        var image = files.Length == 0 ? ImageWriter.FromClipboard() : null;
+        await ImportAsync(files, image);
+    }
+
+    /// <summary>Copia i file nella cartella catture, oppure salva l'immagine come una cattura (nome e formato delle impostazioni).</summary>
+    private async Task ImportAsync(string[] files, Bitmap? image)
+    {
+        if (files.Length == 0 && image is null) return;
+        _importing = true;
+        var imported = new List<string>();
+        try
+        {
+            string folder = _app.Settings.EffectiveOutputFolder;
+            foreach (string file in files)
+            {
+                try
+                {
+                    imported.Add(await Task.Run(() => Destinations.ImportFile(file, folder)));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+                {
+                    Log.Error("Importazione nello storico fallita: " + file, ex);
+                    Dialog(() => MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error));
+                }
+            }
+            if (image is not null)
+            {
+                using var capture = new CaptureResult(image, "", "", DateTime.Now);
+                image = null;
+                if (await Destinations.SaveToFolderAsync(capture, _app) is { } path) imported.Add(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Importazione nello storico fallita", ex);
+            Dialog(() => MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error));
+        }
+        finally
+        {
+            image?.Dispose();
+            _importing = false;
+        }
+        if (IsDisposed || imported.Count == 0) return;
+        Reload(imported);
+        _list.Focus();
     }
 
     private DialogResult Dialog(Func<DialogResult> show)
@@ -532,6 +658,7 @@ internal sealed class HistoryForm : Form
             case Keys.Enter: OpenSelected(); return true;
             case Keys.Delete: DeleteSelected(); return true;
             case Keys.Control | Keys.C: CopySelected(); return true;
+            case Keys.Control | Keys.V: PasteImages(); return true;
             case Keys.Control | Keys.A:
                 _list.BeginUpdate();
                 foreach (ListViewItem item in _list.Items) item.Selected = true;
@@ -552,6 +679,7 @@ internal sealed class HistoryForm : Form
             _watcher?.Dispose();
             _reloadTimer.Dispose();
             _slideTimer.Dispose();
+            _closeTimer.Dispose();
             _menu.Dispose();
             _thumbs.Dispose();
             foreach (ToolStripItem item in _top.Items) item.Image?.Dispose();

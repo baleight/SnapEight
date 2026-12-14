@@ -44,6 +44,32 @@ internal static class ImageOps
     public static PointF RotatePoint(PointF p, Size sourceSize, bool clockwise) =>
         clockwise ? new PointF(sourceSize.Height - p.Y, p.X) : new PointF(p.Y, sourceSize.Width - p.X);
 
+    /// <summary>Tela più grande e trasparente, con l'immagine di partenza disegnata in <paramref name="offset"/>.</summary>
+    public static Bitmap ExpandCanvas(Bitmap source, Size size, Point offset)
+    {
+        var result = new Bitmap(Math.Max(1, size.Width), Math.Max(1, size.Height), PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.DrawImage(source, new Rectangle(offset, source.Size), new Rectangle(Point.Empty, source.Size), GraphicsUnit.Pixel);
+        return result;
+    }
+
+    /// <summary>Il rettangolo intero (in pixel) che contiene la tela e tutte le aree date.</summary>
+    public static Rectangle CanvasToFit(Size canvas, IEnumerable<RectangleF> areas)
+    {
+        var union = new Rectangle(Point.Empty, canvas);
+        foreach (var a in areas)
+        {
+            // RectangleF.IsEmpty vale anche per una linea orizzontale (altezza zero): qui si salta solo il "nessuna area"
+            if (a == RectangleF.Empty || a.Width < 0 || a.Height < 0) continue;
+            union = Rectangle.Union(union, Rectangle.FromLTRB(
+                (int)MathF.Floor(a.Left), (int)MathF.Floor(a.Top), (int)MathF.Ceiling(a.Right), (int)MathF.Ceiling(a.Bottom)));
+        }
+        return union;
+    }
+
     public static Bitmap AddBorder(Bitmap source, int thickness, Color color)
     {
         var result = new Bitmap(source.Width + thickness * 2, source.Height + thickness * 2, PixelFormat.Format32bppArgb);

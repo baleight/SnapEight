@@ -140,44 +140,12 @@ internal sealed class TrayApp : IDisposable
         }
     }
 
-    /// <summary>Icona disegnata a runtime: quadrato blu con i quattro angoli di una selezione.</summary>
+    /// <summary>L'icona dell'app (risorsa incorporata <c>app.ico</c>) nella dimensione più vicina a quella chiesta.</summary>
     internal static Icon CreateIcon(int size)
     {
-        using var bitmap = new Bitmap(size, size);
-        using (var g = Graphics.FromImage(bitmap))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            float r = size / 5f;
-            using var path = new GraphicsPath();
-            var rect = new RectangleF(0.5f, 0.5f, size - 1, size - 1);
-            path.AddArc(rect.X, rect.Y, r * 2, r * 2, 180, 90);
-            path.AddArc(rect.Right - r * 2, rect.Y, r * 2, r * 2, 270, 90);
-            path.AddArc(rect.Right - r * 2, rect.Bottom - r * 2, r * 2, r * 2, 0, 90);
-            path.AddArc(rect.X, rect.Bottom - r * 2, r * 2, r * 2, 90, 90);
-            path.CloseFigure();
-            using var fill = new SolidBrush(Color.FromArgb(0, 120, 215));
-            g.FillPath(fill, path);
-
-            g.SmoothingMode = SmoothingMode.None;
-            float w = Math.Max(1f, size / 10f);
-            using var pen = new Pen(Color.White, w);
-            float m = size * 0.25f, len = size * 0.22f, far = size - m;
-            g.DrawLines(pen, [new PointF(m, m + len), new PointF(m, m), new PointF(m + len, m)]);
-            g.DrawLines(pen, [new PointF(far - len, m), new PointF(far, m), new PointF(far, m + len)]);
-            g.DrawLines(pen, [new PointF(far, far - len), new PointF(far, far), new PointF(far - len, far)]);
-            g.DrawLines(pen, [new PointF(m + len, far), new PointF(m, far), new PointF(m, far - len)]);
-        }
-
-        IntPtr handle = bitmap.GetHicon();
-        try
-        {
-            using var temp = Icon.FromHandle(handle);
-            return (Icon)temp.Clone();
-        }
-        finally
-        {
-            User32.DestroyIcon(handle);
-        }
+        using var stream = typeof(TrayApp).Assembly.GetManifestResourceStream("app.ico")
+            ?? throw new InvalidOperationException("Icona app.ico mancante nelle risorse");
+        return new Icon(stream, size, size);
     }
 
     public void Dispose()

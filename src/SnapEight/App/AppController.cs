@@ -305,6 +305,7 @@ internal sealed class AppController : ApplicationContext
             save.ApplyChanges();
             Settings.Save();
             if (L.Language != Settings.Language) L.Load(Settings.Language);
+            Theme.Apply(Settings.Theme);
             _tray.Rebuild();
         }
         var failed = RegisterHotkeys(notify: false);

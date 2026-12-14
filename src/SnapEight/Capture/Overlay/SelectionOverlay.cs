@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using SnapEight.App;
 using SnapEight.Native;
 
 namespace SnapEight.Capture.Overlay;
@@ -32,7 +33,8 @@ internal sealed class SelectionOverlay : Form
     private static readonly BLENDFUNCTION DimBlend = new() { SourceConstantAlpha = 110 };
     private readonly SolidBrush _crossBrush = new(Color.FromArgb(220, 255, 64, 64));
     private readonly SolidBrush _panelBrush = new(Color.FromArgb(235, 32, 32, 32));
-    private readonly SolidBrush _frameBrush = new(Color.FromArgb(0, 120, 215));
+    private readonly SolidBrush _frameBrush = new(Theme.DarkPalette.Accent);
+    private readonly SolidBrush _labelBrush = new(Theme.Light.Accent);
     private readonly Pen _gridPen = new(Color.FromArgb(50, 128, 128, 128));
     private readonly Font _font;
     private readonly Graphics _measure = Graphics.FromHwnd(IntPtr.Zero);
@@ -304,7 +306,7 @@ internal sealed class SelectionOverlay : Form
 
         if (!v.Label.IsEmpty && v.Label.IntersectsWith(clip))
         {
-            g.FillRectangle(_panelBrush, v.Label);
+            g.FillRectangle(_labelBrush, v.Label);
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             g.DrawString(v.Text, _font, Brushes.White, v.Label.X + 6, v.Label.Y + 4);
         }
@@ -518,6 +520,7 @@ internal sealed class SelectionOverlay : Form
             _crossBrush.Dispose();
             _panelBrush.Dispose();
             _frameBrush.Dispose();
+            _labelBrush.Dispose();
             _gridPen.Dispose();
         }
         base.Dispose(disposing);

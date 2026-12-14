@@ -28,6 +28,7 @@ internal static class Program
 
         var settings = AppSettings.Load();
         L.Load(settings.Language);
+        Theme.Apply(settings.Theme);
 
         using var app = new AppController(settings, args);
         instance.Listen(SynchronizationContext.Current!, app.HandleArgs);

@@ -34,6 +34,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 LicenseFile=..\LICENSE
+SetupIconFile=..\src\SnapEight\App\SnapEight.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 OutputBaseFilename=SnapEight-Setup-{#AppVersion}
