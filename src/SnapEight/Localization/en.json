@@ -46,7 +46,6 @@
   "dest.Ocr": "Copy text (OCR)",
   "dest.cancel": "Cancel",
   "dest.failed": "Operation failed",
-  "file.saved": "Saved",
   "file.overwrite": "The file already exists:\n{0}\n\nOverwrite it?",
 
   "dialog.cancel": "Cancel",

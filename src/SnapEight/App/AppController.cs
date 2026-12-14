@@ -213,6 +213,12 @@ internal sealed class AppController : ApplicationContext
             if (await _capture.RunAsync(mode, argument, ocr) is not { } result) return;
             using var capture = result.Capture;
             await Destinations.DeliverAsync(capture, result.Ocr ? ["Ocr"] : Settings.Destinations, this);
+            // Al posto della notifica "Salvato" si apre lo storico con la cattura in cima (non se si è aperto l'editor)
+            if (!result.Ocr && capture.FilePath is { } saved && IsInCaptureFolder(saved) &&
+                !Settings.Destinations.Contains("Editor", StringComparer.OrdinalIgnoreCase))
+            {
+                ShowHistory(saved);
+            }
             _trimTimer.Start();
         }
         catch (Exception ex)
@@ -245,14 +251,20 @@ internal sealed class AppController : ApplicationContext
         editor.Show();
     }
 
+    private bool IsInCaptureFolder(string path) =>
+        string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(Settings.EffectiveOutputFolder).TrimEnd(Path.DirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Apre lo storico delle catture; se è già aperto lo porta in primo piano.</summary>
-    private void ShowHistory()
+    /// <param name="select">Il file da mostrare selezionato (la cattura appena salvata).</param>
+    private void ShowHistory(string? select = null)
     {
         // Il clic sull'icona toglie il fuoco al pannello aperto e lo chiude: non va riaperto subito
-        if (_history is null && Environment.TickCount64 - _historyClosedAt < 400) return;
+        if (select is null && _history is null && Environment.TickCount64 - _historyClosedAt < 400) return;
+        if (_history is not null && select is not null) _history.ShowFile(select);
         if (_history is null)
         {
-            var form = new HistoryForm(this);
+            var form = new HistoryForm(this, select);
             form.FormClosed += (_, _) =>
             {
                 _history = null;

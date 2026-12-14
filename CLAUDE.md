@@ -55,7 +55,8 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   Utile per le prove: con le hotkey vuote e `AskedPrintScreenKey: true` il programma non tocca il sistema.
 - **Prove da riga di comando:** `--region`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
-- **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Pannello senza bordo in basso a destra che sale dal bordo
+- **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Si apre da solo dopo ogni cattura salvata nella cartella, con la cattura
+  selezionata (`AppController.Capture` → `ShowHistory(path)`), al posto della notifica "Salvato"; non se tra le destinazioni c'è l'editor. Pannello senza bordo in basso a destra che sale dal bordo
   con un'animazione e si chiude perdendo il fuoco; lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
   le miniature si preparano in background e restano in cache finché il pannello è aperto. Si importano immagini trascinandole o con Ctrl+V
   (`Destinations.ImportFile`); se il fuoco va a un'altra finestra col tasto premuto, la chiusura aspetta il rilascio (può essere un trascinamento).

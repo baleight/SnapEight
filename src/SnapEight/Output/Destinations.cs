@@ -139,7 +139,7 @@ internal static class Destinations
     {
         Log.Info("Salvato " + path);
         if (app.Settings.CopyPathToClipboard) Clipboard.SetText(path);
-        app.Tray.ShowBalloon(L.T("file.saved"), path, () => ShowInExplorer(path));
+        // Nessuna notifica "Salvato": dopo una cattura si apre lo storico (AppController.Capture), l'editor lo scrive nella barra di stato
     }
 
     public static void CopyImage(Bitmap image, AppController app)

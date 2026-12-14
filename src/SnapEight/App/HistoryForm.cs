@@ -64,9 +64,14 @@ internal sealed class HistoryForm : Form
     private bool _dragInside;
     private bool _importing;
 
-    public HistoryForm(AppController app)
+    /// <summary>Il file da selezionare alla prima lettura della cartella (la cattura appena fatta).</summary>
+    private string? _select;
+
+    /// <param name="select">Un file della cartella da mostrare selezionato, per esempio la cattura appena salvata.</param>
+    public HistoryForm(AppController app, string? select = null)
     {
         _app = app;
+        _select = select;
         int dpi = DeviceDpi;
         int iconSize = 24 * dpi / 96;
 
@@ -133,7 +138,15 @@ internal sealed class HistoryForm : Form
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        Reload();
+        Reload(_select is null ? null : [_select]);
+        _select = null;
+    }
+
+    /// <summary>Con il pannello già aperto: ricarica la cartella e seleziona il file indicato.</summary>
+    public void ShowFile(string path)
+    {
+        if (IsHandleCreated) Reload([path]);
+        else _select = path;
     }
 
     protected override void OnShown(EventArgs e)
