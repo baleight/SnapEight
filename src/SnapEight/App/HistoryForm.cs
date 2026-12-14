@@ -198,7 +198,7 @@ internal sealed class HistoryForm : Form
     private void ShowSettingsPage()
     {
         if (_settingsPanel is not null || !_app.BeginSettingsEdit()) return;
-        _settingsPanel = new SettingsPanel(_app.Settings, compact: true);
+        _settingsPanel = new SettingsPanel(_app.Settings, compact: true, installUpdate: u => _app.InstallUpdateAsync(u));
 
         var title = new Label { Text = L.T("settings.title"), Dock = DockStyle.Top, AutoSize = false, Height = 34 * DeviceDpi / 96,
             TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10 * DeviceDpi / 96, 0, 0, 0), Font = new Font(Font, FontStyle.Bold) };

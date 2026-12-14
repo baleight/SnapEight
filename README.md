@@ -38,6 +38,7 @@
 **Storico Catture**
 - Clic sull'icona del tray: le ultime catture con miniature, apri, copia, trascina in altre app
 - Trascina dentro un'immagine o premi Ctrl+V per aggiungerla
+- Le catture stanno in `Immagini\SnapEight`; quelle più vecchie di 30 giorni (o del periodo che scegli, oppure mai) vanno nel Cestino
 
 **Altro**
 - Tema chiaro e scuro (segue Windows), interfaccia in italiano e inglese
@@ -116,6 +117,7 @@ L'installer si crea con [Inno Setup](https://jrsoftware.org/isinfo.php) da `inst
 - Annotate with arrows, shapes, text, callouts, step numbers, stamps, highlighter, blur and magnifier. The editor saves automatically to PNG and
   objects stay **editable** when you reopen the file.
 - Offline OCR with the Windows built-in engine: select recognized words right on the image and copy them.
+- Captures live in `Pictures\SnapEight`; those older than 30 days (or the period you choose, or never) go to the Recycle Bin.
 - Light and dark theme, Italian and English UI.
 - **Privacy and security:** no accounts or telemetry; updates are checked once a day and installed only if the ECDSA signature matches the
   public key built into the app.

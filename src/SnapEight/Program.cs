@@ -40,6 +40,7 @@ internal static class Program
         Log.Info($"Avviato in {startup.ElapsedMilliseconds} ms (impostazioni: {settings.FilePath})");
 
         if (!args.Contains("--autostart")) app.OfferPrintScreenKey();
+        if (!args.Contains("--exit")) app.OfferAutoDelete();
         Application.Run(app);
         Log.Info("Chiuso");
     }

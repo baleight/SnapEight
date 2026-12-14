@@ -12,7 +12,7 @@ internal sealed class SettingsForm : Form
 {
     public SettingsPanel Panel { get; }
 
-    public SettingsForm(AppSettings settings, Icon icon)
+    public SettingsForm(AppSettings settings, Icon icon, Func<UpdateChecker.UpdateInfo, Task<string?>>? installUpdate = null)
     {
         Text = L.T("settings.title");
         Icon = icon;
@@ -26,7 +26,7 @@ internal sealed class SettingsForm : Form
         ClientSize = new Size(640, 420);
         Theme.StyleWindow(this);
 
-        Panel = new SettingsPanel(settings);
+        Panel = new SettingsPanel(settings, installUpdate: installUpdate);
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
         var cancel = new Button { Text = L.T("dialog.cancel"), DialogResult = DialogResult.Cancel, AutoSize = true };
         var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
@@ -50,17 +50,21 @@ internal sealed class SettingsPanel : UserControl
 
     private readonly AppSettings _settings;
     private readonly bool _compact;
+    private readonly Func<UpdateChecker.UpdateInfo, Task<string?>>? _installUpdate;
     private readonly FlowLayoutPanel _nav = new() { WrapContents = true, BackColor = Theme.Current.Bar };
     private readonly Panel _host = new() { Dock = DockStyle.Fill };
     private readonly List<(NavItem Item, Control Page)> _pages = [];
     private readonly List<Action> _apply = [];
+    private readonly ToolTip _navTips = new();
     private TableLayoutPanel _page = null!;
 
     /// <param name="compact">Poco spazio in larghezza (pannello dello storico): le sezioni stanno in una riga in alto invece che a sinistra.</param>
-    public SettingsPanel(AppSettings settings, bool compact = false)
+    /// <param name="installUpdate">Scarica, verifica e avvia l'aggiornamento trovato da "Cerca aggiornamenti"; restituisce l'errore o null.</param>
+    public SettingsPanel(AppSettings settings, bool compact = false, Func<UpdateChecker.UpdateInfo, Task<string?>>? installUpdate = null)
     {
         _settings = settings;
         _compact = compact;
+        _installUpdate = installUpdate;
         Dock = DockStyle.Fill;
         BackColor = Theme.Current.Background;
         ForeColor = Theme.Current.Text;
@@ -69,7 +73,9 @@ internal sealed class SettingsPanel : UserControl
         {
             _nav.Dock = DockStyle.Top;
             _nav.AutoSize = true;
+            _nav.WrapContents = false;
             _nav.Padding = new Padding(6, 4, 6, 4);
+            _nav.Resize += (_, _) => FitNavRow();
         }
         else
         {
@@ -95,6 +101,27 @@ internal sealed class SettingsPanel : UserControl
         Controls.Add(_nav);
         Theme.StyleControls(_host);
         ShowPage(0);
+        if (compact) FitNavRow();
+    }
+
+    // Dal più comodo al più stretto: nomi completi, poi nomi brevi, poi voci con meno margine
+    private static readonly (bool Short, int Pad)[] NavFits = [(false, 18), (true, 18), (true, 12), (true, 6)];
+
+    /// <summary>
+    /// Nella versione compatta le sezioni stanno tutte sulla prima riga: se i nomi completi non ci stanno si passa ai nomi
+    /// brevi (<c>settings.xxxShort</c>) e poi a voci più strette; il nome completo resta nel suggerimento.
+    /// </summary>
+    private void FitNavRow()
+    {
+        if (_pages.Count == 0) return;
+        int available = _nav.ClientSize.Width - _nav.Padding.Horizontal;
+        var fit = NavFits[^1];
+        foreach (var option in NavFits)
+        {
+            int total = _pages.Sum(p => p.Item.WidthFor(option.Short, option.Pad) + p.Item.Margin.Horizontal);
+            if (total <= available) { fit = option; break; }
+        }
+        foreach (var (item, _) in _pages) item.Fit(fit.Short, fit.Pad);
     }
 
     private void ShowPage(int index)
@@ -129,7 +156,8 @@ internal sealed class SettingsPanel : UserControl
         _page.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         int index = _pages.Count;
-        var item = new NavItem(L.T(key), _compact ? "" : glyph) { AutoSize = _compact };
+        var item = new NavItem(L.T(key), _compact ? "" : glyph, L.T(key + "Short")) { AutoSize = _compact };
+        if (_compact) _navTips.SetToolTip(item, L.T(key));
         item.Click += (_, _) => ShowPage(index);
         _nav.Controls.Add(item);
         _host.Controls.Add(_page);
@@ -314,6 +342,13 @@ internal sealed class SettingsPanel : UserControl
         AddChoice("settings.fileExists", FileExistsIds, [L.T("settings.existsNumber"), L.T("settings.existsOverwrite"), L.T("settings.existsAsk")],
             _settings.FileExists, v => _settings.FileExists = v);
         AddCheck("settings.copyPath", _settings.CopyPathToClipboard, v => _settings.CopyPathToClipboard = v);
+
+        string[] dayIds = [.. CaptureCleanup.DayChoices.Select(d => d.ToString(System.Globalization.CultureInfo.InvariantCulture))];
+        string currentDays = _settings.AutoDeleteDays.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!dayIds.Contains(currentDays)) currentDays = "30";
+        AddChoice("settings.autoDelete", dayIds, [.. CaptureCleanup.DayChoices.Select(AutoDeleteForm.DayName)], currentDays,
+            v => _settings.SetAutoDelete(int.Parse(v, System.Globalization.CultureInfo.InvariantCulture)));
+        AddNote("settings.autoDeleteNote");
     }
 
     private void BuildOcr()
@@ -349,14 +384,24 @@ internal sealed class SettingsPanel : UserControl
             try
             {
                 var update = await UpdateChecker.CheckAsync();
-                status.Text = update is null ? L.T("about.upToDate") : L.T("about.newVersion", update.Version.ToString());
+                if (update is null) status.Text = L.T("about.upToDate");
+                else if (_installUpdate is null) status.Text = L.T("about.newVersion", update.Version.ToString());
+                else
+                {
+                    // Trovata una versione nuova: si scarica subito; se l'installer parte, SnapEight si chiude da solo
+                    status.Text = L.T("about.downloading", update.Version.ToString());
+                    string? error = await _installUpdate(update);
+                    if (status.IsDisposed) return;
+                    status.Text = error ?? L.T("about.installing");
+                }
             }
             catch (Exception ex)
             {
                 Log.Error("Controllo aggiornamenti dalle impostazioni fallito", ex);
+                if (status.IsDisposed) return;
                 status.Text = L.T("about.checkFailed");
             }
-            check.Enabled = true;
+            if (!check.IsDisposed) check.Enabled = true;
         };
         AddRow("", check);
         AddRow("", status);
@@ -378,12 +423,15 @@ internal sealed class SettingsPanel : UserControl
 /// <summary>Una voce della navigazione delle impostazioni: icona, testo, fondo arrotondato quando è attiva o sotto il mouse.</summary>
 internal sealed class NavItem : Control
 {
-    private readonly string _glyph;
+    private readonly string _glyph, _fullText, _shortText;
+    private int _pad = 18;
     private bool _active, _hover;
 
-    public NavItem(string text, string glyph)
+    /// <param name="shortText">Nome alternativo più corto, per quando la riga delle sezioni è stretta.</param>
+    public NavItem(string text, string glyph, string? shortText = null)
     {
-        Text = text;
+        Text = _fullText = text;
+        _shortText = string.IsNullOrEmpty(shortText) ? text : shortText;
         _glyph = glyph;
         Font = SystemFonts.MessageBoxFont;
         Margin = new Padding(1);
@@ -404,8 +452,24 @@ internal sealed class NavItem : Control
     public override Size GetPreferredSize(Size proposedSize)
     {
         var text = TextRenderer.MeasureText(Text, Font);
-        int icon = _glyph.Length > 0 ? Unit(26) : 0;
-        return new Size(text.Width + icon + Unit(18), text.Height + Unit(14));
+        return new Size(WidthFor(Text, _pad), text.Height + Unit(14));
+    }
+
+    private int WidthFor(string text, int pad) =>
+        TextRenderer.MeasureText(text, Font).Width + (_glyph.Length > 0 ? Unit(26) : 0) + Unit(pad);
+
+    /// <summary>Larghezza della voce col nome breve o completo e un margine orizzontale di <paramref name="pad"/> px (a 96 dpi).</summary>
+    public int WidthFor(bool useShort, int pad) => WidthFor(useShort ? _shortText : _fullText, pad);
+
+    /// <summary>Usa il nome breve o completo e il margine dati; non fa nulla se sono già quelli.</summary>
+    public void Fit(bool useShort, int pad)
+    {
+        string text = useShort ? _shortText : _fullText;
+        if (text == Text && pad == _pad) return;
+        _pad = pad;
+        Text = text;
+        Size = GetPreferredSize(Size.Empty);
+        Invalidate();
     }
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }

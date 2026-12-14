@@ -52,7 +52,7 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Timbri:** vettoriali in `Stamps.cs`, emoji a colori con Direct2D/DirectWrite (`Native/Direct2D.cs`, vtable COM a mano,
   fabbriche create alla prima emoji, bitmap in cache per dimensione), immagini dell'utente nella cartella `Stamps` accanto a `settings.json`.
 - **Modalità portable:** se accanto all'exe c'è `settings.json`, si usa quello invece di `%APPDATA%\SnapEight`.
-  Utile per le prove: con le hotkey vuote e `AskedPrintScreenKey: true` il programma non tocca il sistema.
+  Utile per le prove: con le hotkey vuote, `AskedPrintScreenKey: true` e `AutoDeleteAsked: true` il programma non tocca il sistema e non fa domande.
 - **Prove da riga di comando:** `--region`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Si apre da solo dopo ogni cattura salvata nella cartella, con la cattura
@@ -60,7 +60,13 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   con un'animazione e si chiude perdendo il fuoco; lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
   le miniature si preparano in background e restano in cache finché il pannello è aperto. Si importano immagini trascinandole o con Ctrl+V
   (`Destinations.ImportFile`); se il fuoco va a un'altra finestra col tasto premuto, la chiusura aspetta il rilascio (può essere un trascinamento).
-- **Default:** destinazioni File + Appunti, cursore escluso. `AppSettings.DefaultsVersion` + `MigrateDefaults` aggiornano una volta le configurazioni vecchie.
+- **Default:** destinazioni File + Appunti, cursore escluso, cartella `Immagini\SnapEight` (`AppSettings.DefaultOutputFolder`). `AppSettings.DefaultsVersion` + `MigrateDefaults`
+  aggiornano una volta le configurazioni vecchie (versione 2: le catture col nome predefinito passano da `Immagini\Screenshots` alla cartella nuova, `CaptureCleanup.MoveOldCaptures`).
+- **Pulizia automatica:** `Output/CaptureCleanup.cs` manda nel Cestino (`Native/Shell32.cs`, `SHFileOperationW` con `FOF_ALLOWUNDO`) le immagini della cartella catture
+  più vecchie di `AutoDeleteDays` (default 30, 0 = mai), un minuto dopo l'avvio e poi ogni 6 ore. Mai prima che l'utente abbia scelto (`AutoDeleteAsked`), mai in
+  cartelle condivise (`IsSafeFolder`: Immagini, Desktop, Documenti, Download, radici, rete). La scelta: pagina dell'installer → `HKCU\Software\SnapEight\SetupAutoDeleteDays`
+  (letta e cancellata da `ApplySetupChoice`); senza (aggiornamento silenzioso, portable) la chiede `AutoDeleteForm` all'avvio; poi impostazioni → Output.
+  `AutoDeleteConfigured` nel registro fa saltare la pagina dell'installer a chi ha già scelto.
 - **PNG modificabili:** `Editor/EditorProject.cs` mette nel PNG un chunk privato `snEd` (`Output/PngChunks.cs`, CRC a mano) con JSON compresso
   (`ProjectData` in `AppJsonContext`): sfondo senza oggetti, immagini inserite (una volta sola), oggetti con stile (`Style.ToDictionary`).
   `AppController.OpenFile` lo legge e riapre gli oggetti (`Surface.LoadItems`); file rovinati o troppo grandi si aprono come immagine normale.
@@ -76,11 +82,13 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   `System | Light | Dark`. `Theme.Apply` chiama `Application.SetColorMode` (controlli standard scuri) e imposta `ThemedRenderer` come renderer
   globale di barre e menu. Ogni finestra chiama `Theme.StyleWindow` (e `Theme.StyleControls` per pulsanti e caselle) quando si crea:
   le finestre già aperte non cambiano tema. Niente `SystemColors` nel codice nuovo: si usano i colori di `Theme.Current`.
-  Le impostazioni non hanno più schede: `SettingsPanel` ha la navigazione a sinistra (`NavItem`), in alto nella versione `compact` dello storico.
+  Le impostazioni non hanno più schede: `SettingsPanel` ha la navigazione a sinistra (`NavItem`), in alto nella versione `compact` dello storico,
+  sempre su una riga sola (`FitNavRow`: se non ci sta passa ai nomi brevi `settings.xxxShort` e poi a voci più strette).
 - **Aggiornamenti:** `UpdateChecker` legge l'ultima release di `baleight/SnapEight` su GitHub, 20 s dopo l'avvio e al massimo una volta al giorno
   (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe` e la sua
   firma `.sig` in `%LOCALAPPDATA%\SnapEight\Updates\<guid>`, verifica la firma ECDSA con `UpdateChecker.PublicKey` e solo allora lo avvia con `/SILENT`.
-  Senza `.sig` valido l'aggiornamento non si installa.
+  Senza `.sig` valido l'aggiornamento non si installa. "Cerca aggiornamenti" nelle impostazioni (Informazioni) fa lo stesso subito, senza passare dal tray
+  (`AppController.InstallUpdateAsync`, passato a `SettingsPanel` come `installUpdate`).
 - **Rilascio:** `dotnet publish` → ISCC → `dotnet run --project tools/SignRelease -- sign <installer>` → `gh release create vX.Y.Z <installer> <installer>.sig`.
   La chiave privata è in `%USERPROFILE%\.snapeight\release-signing-key.pem` (mai nel repository: `*.pem` è in `.gitignore`); se si perde, serve una
   chiave nuova (`keygen`), la nuova pubblica in `PublicKey` e un'installazione a mano della versione che la contiene.

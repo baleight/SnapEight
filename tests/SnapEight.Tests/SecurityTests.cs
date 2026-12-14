@@ -128,7 +128,7 @@ public class LocalInputTests
         try
         {
             File.WriteAllText(path, $$"""{ "OutputFolder": "{{share.Replace(@"\", @"\\")}}", "DefaultsVersion": 1 }""");
-            string defaultFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots");
+            string defaultFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "SnapEight");
 
             var untrusted = AppSettings.LoadFrom(path, portable: true, trustedFolder: () => null);
             Assert.True(untrusted.OutputFolderBlocked);

@@ -102,6 +102,60 @@ begin
   Result := '';
 end;
 
+// ---- Pagina "Pulizia automatica delle catture" ------------------------------------------------
+// La scelta va in HKCU\Software\SnapEight\SetupAutoDeleteDays: SnapEight la legge al primo avvio e la cancella
+// (AppSettings.ApplySetupChoice). Se l'utente ha già scelto (AutoDeleteConfigured) la pagina non compare; in
+// un'installazione silenziosa (aggiornamento automatico) nemmeno: lì chiede SnapEight all'avvio.
+var
+  PaginaPulizia: TInputOptionWizardPage;
+  PaginaPuliziaMostrata: Boolean;
+
+procedure InitializeWizard();
+begin
+  PaginaPulizia := CreateInputOptionPage(wpSelectTasks,
+    'Pulizia automatica delle catture',
+    'Dopo quanto tempo le catture vecchie vanno nel Cestino?',
+    'SnapEight salva le catture in Immagini\SnapEight. Quelle più vecchie del periodo scelto vengono spostate nel Cestino, ' +
+    'così la cartella non si riempie. Puoi cambiarlo quando vuoi dalle impostazioni (sezione Output).',
+    True, False);
+  PaginaPulizia.Add('7 giorni');
+  PaginaPulizia.Add('14 giorni');
+  PaginaPulizia.Add('30 giorni (consigliato)');
+  PaginaPulizia.Add('60 giorni');
+  PaginaPulizia.Add('90 giorni');
+  PaginaPulizia.Add('Mai, le tengo tutte');
+  PaginaPulizia.SelectedValueIndex := 2;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = PaginaPulizia.ID) and RegValueExists(HKCU, 'Software\SnapEight', 'AutoDeleteConfigured');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = PaginaPulizia.ID then PaginaPuliziaMostrata := True;
+end;
+
+function GiorniScelti(): Cardinal;
+begin
+  case PaginaPulizia.SelectedValueIndex of
+    0: Result := 7;
+    1: Result := 14;
+    2: Result := 30;
+    3: Result := 60;
+    4: Result := 90;
+  else
+    Result := 0;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and PaginaPuliziaMostrata and not WizardSilent() then
+    RegWriteDWordValue(HKCU, 'Software\SnapEight', 'SetupAutoDeleteDays', GiorniScelti());
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   ChiudiIstanzaAttiva();

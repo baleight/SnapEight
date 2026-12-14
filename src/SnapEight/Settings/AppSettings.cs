@@ -51,6 +51,10 @@ internal sealed class AppSettings
     public string FileExists { get; set; } = "Number";
     public bool CopyPathToClipboard { get; set; }
     public int Counter { get; set; } = 1;
+    /// <summary>Le immagini della cartella catture più vecchie di tanti giorni vanno nel Cestino; 0 = mai.</summary>
+    public int AutoDeleteDays { get; set; } = 30;
+    /// <summary>L'utente ha scelto (dall'installer, dalla domanda all'avvio o dalle impostazioni): prima non si cancella niente.</summary>
+    public bool AutoDeleteAsked { get; set; }
 
     // OCR
     /// <summary>Tag della lingua (it-IT, en-US…); vuoto = lingue del profilo utente.</summary>
@@ -73,7 +77,10 @@ internal sealed class AppSettings
 
     /// <summary>Versione dei valori predefiniti già applicati: serve a migrare una volta sola le configurazioni vecchie.</summary>
     public int DefaultsVersion { get; set; }
-    private const int CurrentDefaultsVersion = 1;
+    private const int CurrentDefaultsVersion = 2;
+
+    /// <summary>Migrazione 2: le catture della vecchia cartella predefinita (Immagini\Screenshots) vanno spostate nella nuova.</summary>
+    [JsonIgnore] internal bool MoveOldCaptures { get; private set; }
 
     [JsonIgnore] public string FilePath { get; private set; } = "";
     [JsonIgnore] public bool Portable { get; private set; }
@@ -81,9 +88,13 @@ internal sealed class AppSettings
     /// <summary>La cartella dei timbri personali, accanto al file delle impostazioni (anche in modalità portable).</summary>
     [JsonIgnore] public string StampsFolder => Path.Combine(Path.GetDirectoryName(FilePath) ?? AppContext.BaseDirectory, "Stamps");
 
+    /// <summary>Cartella catture predefinita: Immagini\SnapEight, solo nostra (in Immagini\Screenshots salva anche Windows).</summary>
+    [JsonIgnore]
+    public static string DefaultOutputFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "SnapEight");
+
     [JsonIgnore]
     public string EffectiveOutputFolder => string.IsNullOrWhiteSpace(OutputFolder) || OutputFolderBlocked
-        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots")
+        ? DefaultOutputFolder
         : Environment.ExpandEnvironmentVariables(OutputFolder);
 
     /// <summary>
@@ -146,7 +157,50 @@ internal sealed class AppSettings
             ? portablePath
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SnapEight", "settings.json");
         if (!portable) MigrateOldDataFolder(Path.GetDirectoryName(path)!);
-        return LoadFrom(path, portable);
+        var settings = LoadFrom(path, portable);
+        if (!portable) settings.ApplySetupChoice();
+        return settings;
+    }
+
+    private const string SetupAutoDeleteValue = "SetupAutoDeleteDays";
+    private const string AutoDeleteConfiguredValue = "AutoDeleteConfigured";
+
+    /// <summary>
+    /// L'installer scrive in HKCU\Software\SnapEight la scelta della pagina "Pulizia automatica": la si prende una volta
+    /// e si cancella, così una reinstallazione successiva non sovrascrive quello che l'utente ha cambiato poi.
+    /// </summary>
+    private void ApplySetupChoice()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(TrustKey, writable: true);
+            if (key?.GetValue(SetupAutoDeleteValue) is not int days) return;
+            key.DeleteValue(SetupAutoDeleteValue, throwOnMissingValue: false);
+            Log.Info("Pulizia automatica scelta nell'installer: " + days + " giorni");
+            SetAutoDelete(days);
+            Save();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Log.Error("Lettura della scelta dell'installer fallita", ex);
+        }
+    }
+
+    /// <summary>Registra la scelta della pulizia automatica; l'installer non ripropone più la sua pagina.</summary>
+    public void SetAutoDelete(int days)
+    {
+        AutoDeleteDays = Math.Clamp(days, 0, 3650);
+        AutoDeleteAsked = true;
+        if (Portable) return;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(TrustKey);
+            key.SetValue(AutoDeleteConfiguredValue, 1);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Log.Error("Registrazione della scelta di pulizia fallita", ex);
+        }
     }
 
     /// <summary>Il programma si chiamava ScreenShootEight: impostazioni e timbri dell'utente passano alla cartella nuova.</summary>
@@ -193,6 +247,7 @@ internal sealed class AppSettings
         }
         settings.JpegQuality = Math.Clamp(settings.JpegQuality, 1, 100);
         settings.StampScale = Math.Clamp(settings.StampScale, 50, 300);
+        settings.AutoDeleteDays = Math.Clamp(settings.AutoDeleteDays, 0, 3650);
         if (settings.Destinations.Count == 0) settings.Destinations.AddRange(DefaultDestinations);
         if (settings.MigrateDefaults()) settings.Save();
         return settings;
@@ -207,6 +262,8 @@ internal sealed class AppSettings
             if (Destinations is [var only] && only.Equals("Picker", StringComparison.OrdinalIgnoreCase)) Destinations = [.. DefaultDestinations];
             CaptureMousePointer = false;
         }
+        // Versione 2: la cartella predefinita passa da Immagini\Screenshots a Immagini\SnapEight (non in portable: sono prove)
+        if (DefaultsVersion < 2 && string.IsNullOrWhiteSpace(OutputFolder) && !Portable) MoveOldCaptures = true;
         DefaultsVersion = CurrentDefaultsVersion;
         return true;
     }

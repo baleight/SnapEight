@@ -180,7 +180,7 @@ Riferimenti: `CaptureWindow.xaml.cs` in Greenshot e `docs\vNext\capture-user-gui
 - Compressione PNG; palette a 8 bit automatica se i colori sono 256 o meno.
 - Riduzione a 256 colori: P2.
 
-**Cartella:** default `%USERPROFILE%\Pictures\Screenshots`.
+**Cartella:** default `%USERPROFILE%\Pictures\SnapEight` (solo di SnapEight: in `Screenshots` salva anche Windows).
 
 **Modello del nome file**, default `{yyyy}-{MM}-{dd}_{HH}{mm}{ss}_{title}`, con queste variabili:
 - `{yyyy} {MM} {dd} {HH} {mm} {ss}`

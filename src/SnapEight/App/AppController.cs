@@ -22,6 +22,8 @@ internal sealed class AppController : ApplicationContext
     private HistoryForm? _history;
     private long _historyClosedAt;
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 20000 };
+    private readonly System.Windows.Forms.Timer _cleanupTimer = new();
+    private static readonly TimeSpan CleanupEvery = TimeSpan.FromHours(6);
 
     public AppSettings Settings { get; }
 
@@ -40,7 +42,46 @@ internal sealed class AppController : ApplicationContext
             await CheckForUpdatesAsync();
         };
         if ((args.Length == 0 || args.Contains("--autostart")) && UpdateChecker.IsDue(settings)) _updateTimer.Start();
+
+        if (settings.MoveOldCaptures)
+        {
+            int moved = CaptureCleanup.MoveOldCaptures(
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots"), AppSettings.DefaultOutputFolder);
+            Log.Info($"Catture spostate da Immagini\\Screenshots a {AppSettings.DefaultOutputFolder}: {moved}");
+        }
+        _cleanupTimer.Tick += async (_, _) =>
+        {
+            _cleanupTimer.Stop();
+            await CaptureCleanup.RunAsync(Settings);
+            ScheduleCleanup(CleanupEvery);
+        };
+        ScheduleCleanup(TimeSpan.FromMinutes(1));
         HandleArgs(args);
+    }
+
+    /// <summary>La prossima pulizia automatica della cartella catture fra <paramref name="delay"/> (poi ogni 6 ore).</summary>
+    private void ScheduleCleanup(TimeSpan delay)
+    {
+        _cleanupTimer.Stop();
+        _cleanupTimer.Interval = (int)delay.TotalMilliseconds;
+        _cleanupTimer.Start();
+    }
+
+    /// <summary>
+    /// Chi non ha scelto nell'installer (aggiornamento silenzioso, versione portable) sceglie qui, una volta sola, dopo
+    /// quanti giorni le catture vanno nel Cestino: 30 già selezionati. Prima della scelta non si cancella niente.
+    /// </summary>
+    public void OfferAutoDelete()
+    {
+        if (Settings.AutoDeleteAsked) return;
+        using (var form = new AutoDeleteForm(Settings.EffectiveOutputFolder, Settings.AutoDeleteDays, _tray.AppIcon))
+        {
+            form.ShowDialog();
+            Settings.SetAutoDelete(form.ChosenDays);
+        }
+        Settings.Save();
+        Log.Info("Pulizia automatica scelta all'avvio: " + Settings.AutoDeleteDays + " giorni");
+        ScheduleCleanup(TimeSpan.FromSeconds(10));
     }
 
     /// <summary>Cerca una release più recente; se c'è, avvisa dal tray e al clic scarica e avvia l'installer.</summary>
@@ -65,23 +106,31 @@ internal sealed class AppController : ApplicationContext
         }
     }
 
-    private async Task InstallUpdateAsync(UpdateChecker.UpdateInfo update)
+    /// <summary>
+    /// Scarica, verifica e avvia l'installer, poi chiude SnapEight. Restituisce null se l'installer è partito, altrimenti il
+    /// messaggio d'errore; con <paramref name="balloons"/> avanzamento ed errori compaiono anche dal tray.
+    /// </summary>
+    internal async Task<string?> InstallUpdateAsync(UpdateChecker.UpdateInfo update, bool balloons = true)
     {
+        string error;
         try
         {
-            _tray.ShowBalloon(L.T("update.title"), L.T("update.downloading"));
+            if (balloons) _tray.ShowBalloon(L.T("update.title"), L.T("update.downloading"));
             await UpdateChecker.DownloadAndStartAsync(update);
             Execute(AppCommand.Exit);
+            return null;
         }
         catch (InvalidDataException ex) when (ex.Message == "firma non valida")
         {
-            _tray.ShowBalloon(L.T("update.title"), L.T("update.badSignature"), error: true);
+            error = L.T("update.badSignature");
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidDataException or System.ComponentModel.Win32Exception)
         {
             Log.Error("Aggiornamento non riuscito", ex);
-            _tray.ShowBalloon(L.T("update.title"), L.T("update.failed", ex.Message), error: true);
+            error = L.T("update.failed", ex.Message);
         }
+        if (balloons) _tray.ShowBalloon(L.T("update.title"), error, error: true);
+        return error;
     }
 
     public TrayApp Tray => _tray;
@@ -303,7 +352,7 @@ internal sealed class AppController : ApplicationContext
         if (!BeginSettingsEdit()) return;
         try
         {
-            using var form = new SettingsForm(Settings, _tray.AppIcon);
+            using var form = new SettingsForm(Settings, _tray.AppIcon, u => InstallUpdateAsync(u, balloons: false));
             if (form.ShowDialog() == DialogResult.OK) EndSettingsEdit(form.Panel);
         }
         finally
@@ -334,6 +383,7 @@ internal sealed class AppController : ApplicationContext
             if (L.Language != Settings.Language) L.Load(Settings.Language);
             Theme.Apply(Settings.Theme);
             _tray.Rebuild();
+            ScheduleCleanup(TimeSpan.FromSeconds(5));   // giorni o cartella possono essere cambiati
         }
         var failed = RegisterHotkeys(notify: false);
         if (failed.Count > 0)
