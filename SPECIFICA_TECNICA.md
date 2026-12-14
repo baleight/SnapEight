@@ -152,7 +152,7 @@ Riferimenti: `CaptureWindow.xaml.cs` in Greenshot e `docs\vNext\capture-user-gui
 | **Editor** | Apre l'immagine nell'editor | **P0** |
 | **Salva su file** (senza dialogo) | Cartella e modello di nome dalle impostazioni | **P0** |
 | **Salva con nome** | Dialogo standard | **P0** |
-| **Appunti** | Formati **PNG + DIB** (default Greenshot), per la compatibilità con Office e con il browser. Opzione per copiare il percorso del file dopo il salvataggio. | **P0** |
+| **Appunti** | Formati **PNG + DIBV5 con trasparenza** (Windows ne ricava DIB e bitmap per le app vecchie), per la compatibilità con Office e con il browser. Opzione per copiare il percorso del file dopo il salvataggio. | **P0** |
 | **Picker** | Menu a comparsa dopo la cattura con tutte le destinazioni, ognuna con una lettera di scelta rapida. | **P0** |
 | Stampa | Opzioni: adatta, centra, ruota, scala di grigi | P1 |
 | Email (MAPI) | `MAPISendMail` con allegato | P2 |
@@ -280,7 +280,8 @@ I tasti `1`–`9` applicano lo stile allo strumento o agli oggetti selezionati (
 
 **Barra superiore** (stile Screenpresso: grandi pulsanti con etichetta):
 - **Copia ed esci** ("Valider"; azione predefinita, `Ctrl+Invio`)
-- Salva (`Ctrl+S`) / Salva con nome (`Ctrl+Shift+S`)
+- Salvataggio automatico in PNG modificabile (gli oggetti restano modificabili riaprendo il file; `Ctrl+S` salva subito) / Salva con nome (`Ctrl+Shift+S`) / Salva ed esci
+- ✓ / ✗ in alto a destra dell'oggetto appena inserito: conferma o toglie
 - Stampa (`Ctrl+P`)
 - Copia immagine (`Ctrl+Shift+C`)
 - Annulla / Ripeti

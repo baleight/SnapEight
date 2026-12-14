@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Drawing.Imaging;
+using SnapEight.Editor;
 
 namespace SnapEight.Output;
 
@@ -21,8 +23,11 @@ internal static class ImageWriter
         };
     }
 
-    /// <summary>Salva nel formato indicato dall'estensione del percorso.</summary>
-    public static void Save(Bitmap image, string path, int jpegQuality)
+    /// <summary>
+    /// Salva nel formato indicato dall'estensione del percorso. <paramref name="project"/> (gli oggetti dell'editor,
+    /// vedi <see cref="EditorProject"/>) si aggiunge solo ai PNG: gli altri formati non hanno dove tenerlo.
+    /// </summary>
+    public static void Save(Bitmap image, string path, int jpegQuality, byte[]? project = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         switch (NormalizeFormat(Path.GetExtension(path)))
@@ -42,14 +47,28 @@ internal static class ImageWriter
             case "gif": image.Save(path, ImageFormat.Gif); break;
             case "tiff": image.Save(path, ImageFormat.Tiff); break;
             case "pdf": PdfWriter.Save(image, path); break;
-            default: image.Save(path, ImageFormat.Png); break;
+            default:
+                if (project is null)
+                {
+                    image.Save(path, ImageFormat.Png);
+                    break;
+                }
+                using (var png = new MemoryStream())
+                {
+                    image.Save(png, ImageFormat.Png);
+                    File.WriteAllBytes(path, PngChunks.Insert(png.ToArray(), EditorProject.ChunkType, project));
+                }
+                break;
         }
     }
 
     /// <summary>Legge un file immagine senza tenerlo bloccato.</summary>
-    public static Bitmap Load(string path)
+    public static Bitmap Load(string path) => Load(File.ReadAllBytes(path));
+
+    /// <summary>Legge un'immagine dal contenuto di un file.</summary>
+    public static Bitmap Load(byte[] file)
     {
-        using var stream = new MemoryStream(File.ReadAllBytes(path));
+        using var stream = new MemoryStream(file);
         using var source = Image.FromStream(stream);
         return ToArgb(source);
     }
@@ -72,17 +91,70 @@ internal static class ImageWriter
         return result;
     }
 
-    /// <summary>Mette l'immagine negli appunti come PNG (browser, app moderne) e come bitmap/DIB (Office, app classiche).</summary>
+    /// <summary>
+    /// Mette l'immagine negli appunti come PNG (browser, Office, app moderne) e come DIB a 32 bit con trasparenza
+    /// (<c>CF_DIBV5</c>, app classiche). Windows ricava da questo anche il DIB e la bitmap semplici per le app più vecchie.
+    /// </summary>
     public static void CopyToClipboard(Bitmap image)
     {
         using var png = new MemoryStream();
         image.Save(png, ImageFormat.Png);
         png.Position = 0;
-        using var opaque = Flatten(image, Color.White);
+        using var dib = new MemoryStream(BuildDibV5(image));
         var data = new DataObject();
         data.SetData("PNG", false, png);
-        data.SetData(DataFormats.Bitmap, true, opaque);
+        data.SetData(DataFormats.GetFormat(ClipboardDibV5).Name, false, dib);
         Clipboard.SetDataObject(data, true, 5, 100);
+    }
+
+    private const int ClipboardDibV5 = 17;
+    internal const int DibV5HeaderSize = 124;
+
+    /// <summary>
+    /// Il blocco <c>CF_DIBV5</c>: intestazione BITMAPV5HEADER (32 bit, BI_BITFIELDS con maschera dell'alfa, sRGB) e pixel
+    /// BGRA dal basso verso l'alto, alfa non premoltiplicato. I pixel del tutto trasparenti hanno il colore bianco:
+    /// le app che ignorano l'alfa mostrano bianco invece di nero.
+    /// </summary>
+    internal static byte[] BuildDibV5(Bitmap image)
+    {
+        int width = image.Width, height = image.Height, stride = width * 4;
+        var result = new byte[DibV5HeaderSize + stride * height];
+        var h = result.AsSpan();
+        BinaryPrimitives.WriteInt32LittleEndian(h[0..], DibV5HeaderSize);   // bV5Size
+        BinaryPrimitives.WriteInt32LittleEndian(h[4..], width);             // bV5Width
+        BinaryPrimitives.WriteInt32LittleEndian(h[8..], height);            // bV5Height (positiva: dal basso)
+        BinaryPrimitives.WriteInt16LittleEndian(h[12..], 1);                // bV5Planes
+        BinaryPrimitives.WriteInt16LittleEndian(h[14..], 32);               // bV5BitCount
+        BinaryPrimitives.WriteInt32LittleEndian(h[16..], 3);                // bV5Compression = BI_BITFIELDS
+        BinaryPrimitives.WriteInt32LittleEndian(h[20..], stride * height);  // bV5SizeImage
+        BinaryPrimitives.WriteInt32LittleEndian(h[24..], 3780);             // 96 DPI in pixel per metro
+        BinaryPrimitives.WriteInt32LittleEndian(h[28..], 3780);
+        BinaryPrimitives.WriteUInt32LittleEndian(h[40..], 0x00FF0000);      // maschere R, G, B, A
+        BinaryPrimitives.WriteUInt32LittleEndian(h[44..], 0x0000FF00);
+        BinaryPrimitives.WriteUInt32LittleEndian(h[48..], 0x000000FF);
+        BinaryPrimitives.WriteUInt32LittleEndian(h[52..], 0xFF000000);
+        BinaryPrimitives.WriteUInt32LittleEndian(h[56..], 0x73524742);      // bV5CSType = LCS_sRGB
+        BinaryPrimitives.WriteInt32LittleEndian(h[108..], 4);               // bV5Intent = LCS_GM_IMAGES
+
+        var data = image.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            var row = new byte[stride];
+            for (int y = 0; y < height; y++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, stride);
+                for (int x = 3; x < stride; x += 4)
+                {
+                    if (row[x] == 0) row[x - 3] = row[x - 2] = row[x - 1] = 255;
+                }
+                row.CopyTo(result, DibV5HeaderSize + (height - 1 - y) * stride);
+            }
+        }
+        finally
+        {
+            image.UnlockBits(data);
+        }
+        return result;
     }
 
     public static Bitmap? FromClipboard()

@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using SnapEight.App;
 using SnapEight.Output;
 
 namespace SnapEight.Editor;
@@ -38,13 +39,38 @@ internal sealed class Surface : Control
     private EditorState? _buildBefore;
     private TextLayer? _text;
     private int _textAnchor;
+    private readonly TextureBrush _checker = CreateChecker(Theme.Current.Dark);
 
     public Bitmap Image { get; private set; }
     public List<Drawable> Items { get; private set; } = [];
     public List<Drawable> Selection { get; } = [];
     public Dictionary<ToolKind, Style> ToolStyles { get; } = [];
     public int StepStart { get; set; } = 1;
-    public bool Modified { get; set; }
+
+    /// <summary>Ci sono modifiche non salvate. Ogni nuova modifica fa avanzare <see cref="ChangeCount"/>.</summary>
+    public bool Modified
+    {
+        get => _modified;
+        set
+        {
+            if (value) ChangeCount++;
+            _modified = value;
+        }
+    }
+    private bool _modified;
+
+    /// <summary>Contatore delle modifiche: chi salva capisce se nel frattempo è cambiato qualcosa.</summary>
+    public int ChangeCount { get; private set; }
+
+    /// <summary>Un'operazione col mouse o una scrittura è in corso: non è il momento di salvare (il rendering la chiuderebbe).</summary>
+    public bool IsBusy => _textBox is not null || _building is not null || _drag != Drag.None;
+
+    /// <summary>
+    /// Gli oggetti appena inseriti, in attesa di conferma: in alto a destra compaiono ✓ (conferma) e ✗ (toglie).
+    /// Restano in attesa finché sono selezionati; si possono spostare e ridimensionare prima di confermare.
+    /// </summary>
+    internal IReadOnlyList<Drawable>? Pending => PendingVisible ? _pending : null;
+    private List<Drawable>? _pending;
     public Rectangle? CropArea { get; private set; }
     /// <summary>Il timbro che lo strumento Timbro mette a ogni clic.</summary>
     public StampRef? CurrentStamp { get; set; }
@@ -191,6 +217,7 @@ internal sealed class Surface : Control
         var grown = GrowCanvasToFit();
         _history.Push(new Edit(key, before, Snapshot()), Image);
         Modified = true;
+        if (Items.Count > before.Items.Count && Selection.Count > 0) _pending = [.. Selection];
         if (grown is { } offset)
         {
             HideText();
@@ -222,6 +249,7 @@ internal sealed class Surface : Control
     {
         CommitText();
         Items = state.Items.ConvertAll(item => item.Clone());
+        _pending = null;
         Selection.Clear();
         Selection.AddRange(state.Selection.Where(i => i < Items.Count).Select(i => Items[i]));
         if (!ReferenceEquals(Image, state.Image))
@@ -267,6 +295,7 @@ internal sealed class Surface : Control
     {
         Selection.Clear();
         Selection.AddRange(items);
+        if (_pending is not null && !(_pending.Count == Selection.Count && _pending.All(Selection.Contains))) _pending = null;
         _history.Seal();
         Invalidate();
         OnStateChanged();
@@ -279,6 +308,78 @@ internal sealed class Surface : Control
         if (Items.Count == 0) return;
         int index = Selection.Count == 0 ? -1 : Items.IndexOf(Selection[^1]);
         SelectItems([Items[(index + 1) % Items.Count]]);
+    }
+
+    private bool PendingVisible =>
+        _pending is { Count: > 0 } pending && _drag == Drag.None && pending.All(Items.Contains) &&
+        pending.Count == Selection.Count && pending.All(Selection.Contains);
+
+    /// <summary>✓: l'oggetto appena inserito resta dov'è e si deseleziona.</summary>
+    public void ConfirmPending()
+    {
+        CommitText();
+        _pending = null;
+        SelectItems([]);
+        Invalidate();
+    }
+
+    /// <summary>✗: l'oggetto appena inserito si toglie (un passo di cronologia, si può annullare).</summary>
+    public void CancelPending()
+    {
+        var pending = _pending;
+        CommitText();
+        _pending = null;
+        if (pending is null || !pending.Any(Items.Contains))
+        {
+            Invalidate();
+            return;
+        }
+        Apply("", () =>
+        {
+            Items.RemoveAll(pending.Contains);
+            Selection.Clear();
+        });
+    }
+
+    /// <summary>I due pulsanti sopra l'angolo in alto a destra degli oggetti in attesa (coordinate della superficie).</summary>
+    private (Rectangle Confirm, Rectangle Cancel)? PendingButtons()
+    {
+        if (!PendingVisible) return null;
+        var area = _pending!.Select(item => item.Bounds).Aggregate(RectangleF.Union);
+        area = RectangleF.FromLTRB(Math.Min(area.Left, area.Right), Math.Min(area.Top, area.Bottom), Math.Max(area.Left, area.Right), Math.Max(area.Top, area.Bottom));
+        int size = 24 * DeviceDpi / 96, gap = 6 * DeviceDpi / 96;
+        int right = (int)Math.Round(area.Right * _zoom), top = (int)Math.Round(area.Top * _zoom);
+        int x = Math.Clamp(right - size, size + gap + 2, Math.Max(size + gap + 2, Width - size - 2));
+        int y = Math.Clamp(top - size - gap, 2, Math.Max(2, Height - size - 2));
+        return (new Rectangle(x, y, size, size), new Rectangle(x - size - gap, y, size, size));
+    }
+
+    private void DrawPendingButtons(Graphics g)
+    {
+        if (PendingButtons() is not { } buttons) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        DrawRoundButton(g, buttons.Confirm, Color.FromArgb(34, 160, 80), confirm: true);
+        DrawRoundButton(g, buttons.Cancel, Theme.Current.Accent, confirm: false);
+        g.SmoothingMode = SmoothingMode.None;
+    }
+
+    private static void DrawRoundButton(Graphics g, Rectangle r, Color fill, bool confirm)
+    {
+        using (var shadow = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) g.FillEllipse(shadow, r.X, r.Y + 1.5f, r.Width, r.Height);
+        using (var brush = new SolidBrush(fill)) g.FillEllipse(brush, r);
+        using var ring = new Pen(Color.White, Math.Max(1.5f, r.Width / 14f));
+        g.DrawEllipse(ring, r);
+        using var pen = new Pen(Color.White, Math.Max(2f, r.Width / 9f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        float s = r.Width;
+        if (confirm)
+        {
+            g.DrawLines(pen, [new PointF(r.X + s * 0.28f, r.Y + s * 0.52f), new PointF(r.X + s * 0.44f, r.Y + s * 0.68f), new PointF(r.X + s * 0.73f, r.Y + s * 0.35f)]);
+        }
+        else
+        {
+            g.DrawLine(pen, r.X + s * 0.33f, r.Y + s * 0.33f, r.X + s * 0.67f, r.Y + s * 0.67f);
+            g.DrawLine(pen, r.X + s * 0.67f, r.Y + s * 0.33f, r.X + s * 0.33f, r.Y + s * 0.67f);
+        }
     }
 
     public void DeleteSelection()
@@ -451,6 +552,23 @@ internal sealed class Surface : Control
         }
     }
 
+    /// <summary>
+    /// Mette gli oggetti letti da un PNG modificabile (<see cref="EditorProject"/>): sono lo stato di partenza,
+    /// senza passo di cronologia. Le loro immagini diventano della superficie.
+    /// </summary>
+    public void LoadItems(IEnumerable<Drawable> items, int stepStart)
+    {
+        Items = [.. items];
+        StepStart = stepStart;
+        foreach (var image in Items.OfType<ImageDrawable>().Select(item => item.Image).Distinct())
+        {
+            if (!_ownedImages.Contains(image)) _ownedImages.Add(image);
+        }
+        Modified = false;
+        Invalidate();
+        StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     /// <summary>Aggiunge un'immagine come oggetto, a dimensione originale e centrata nel punto dato.</summary>
     public void AddImage(Bitmap image, PointF center)
     {
@@ -561,6 +679,21 @@ internal sealed class Surface : Control
 
     // ---- disegno ---------------------------------------------------------------------------
 
+    /// <summary>Il pennello della scacchiera: quadretti da 8 pixel dello schermo, chiari o scuri come il tema.</summary>
+    private static TextureBrush CreateChecker(bool dark)
+    {
+        const int cell = 8;
+        using var tile = new Bitmap(cell * 2, cell * 2);
+        using (var g = Graphics.FromImage(tile))
+        {
+            g.Clear(dark ? Color.FromArgb(58, 58, 62) : Color.White);
+            using var other = new SolidBrush(dark ? Color.FromArgb(44, 44, 48) : Color.FromArgb(222, 222, 222));
+            g.FillRectangle(other, 0, 0, cell, cell);
+            g.FillRectangle(other, cell, cell, cell, cell);
+        }
+        return new TextureBrush(tile);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -569,7 +702,8 @@ internal sealed class Surface : Control
             MathF.Floor(clip.Left / _zoom), MathF.Floor(clip.Top / _zoom),
             Math.Min(Image.Width, MathF.Ceiling(clip.Right / _zoom)), Math.Min(Image.Height, MathF.Ceiling(clip.Bottom / _zoom)));
 
-        g.FillRectangle(Brushes.White, clip);
+        // Scacchiera sotto l'immagine: le zone trasparenti (tela allargata, PNG con trasparenza) si riconoscono
+        g.FillRectangle(_checker, clip);
         g.ScaleTransform(_zoom, _zoom);
         g.PixelOffsetMode = PixelOffsetMode.Half;
         g.InterpolationMode = _zoom >= 1f ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBilinear;
@@ -617,6 +751,7 @@ internal sealed class Surface : Control
         }
 
         foreach (var item in Selection) DrawHandles(g, item);
+        DrawPendingButtons(g);
     }
 
     private void DrawHandles(Graphics g, Drawable item)
@@ -663,6 +798,13 @@ internal sealed class Surface : Control
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
+        if (e.Button == MouseButtons.Left && PendingButtons() is { } buttons)
+        {
+            if (buttons.Confirm.Contains(e.Location)) { ConfirmPending(); return; }
+            if (buttons.Cancel.Contains(e.Location)) { CancelPending(); return; }
+            // Qualsiasi altro clic toglie i pulsanti dal disegno: durante uno spostamento non ci sono
+            Invalidate();
+        }
         CommitText();
         Focus();
         var p = ToImage(e.Location);
@@ -1041,6 +1183,11 @@ internal sealed class Surface : Control
 
     private void UpdateCursor(Point client, PointF p)
     {
+        if (PendingButtons() is { } buttons && (buttons.Confirm.Contains(client) || buttons.Cancel.Contains(client)))
+        {
+            Cursor = Cursors.Hand;
+            return;
+        }
         if (Tool == ToolKind.Crop)
         {
             int ch = CropHandleAt(client);
@@ -1071,6 +1218,8 @@ internal sealed class Surface : Control
     {
         CommitText();
         _textItem = item;
+        // Testo appena creato: ✓ e ✗ già mentre si scrive
+        if (before is not null) _pending = [item];
         _textBefore = before ?? Snapshot();
         item.ShowText = false;
 
@@ -1151,6 +1300,7 @@ internal sealed class Surface : Control
         {
             var images = _history.Images().Append(Image).Concat(_ownedImages).Distinct().ToList();
             images.ForEach(image => image.Dispose());
+            _checker.Dispose();
         }
         base.Dispose(disposing);
     }

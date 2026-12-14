@@ -230,13 +230,17 @@ internal sealed class AppController : ApplicationContext
             if (dialog.ShowDialog() != DialogResult.OK) return;
             path = dialog.FileName;
         }
-        OpenEditor(ImageWriter.Load(path), Path.GetFileNameWithoutExtension(path), path);
+        byte[] file = File.ReadAllBytes(path);
+        string title = Path.GetFileNameWithoutExtension(path);
+        // Un PNG salvato dall'editor contiene anche gli oggetti: si riaprono modificabili
+        if (EditorProject.TryRead(file) is { } project) OpenEditor(project.Background, title, path, project.Items, project.StepStart);
+        else OpenEditor(ImageWriter.Load(file), title, path);
     }
 
-    /// <summary>Apre l'immagine nell'editor, che ne diventa proprietario.</summary>
-    public void OpenEditor(Bitmap image, string title, string? filePath)
+    /// <summary>Apre l'immagine nell'editor, che ne diventa proprietario (anche degli oggetti, se ci sono).</summary>
+    public void OpenEditor(Bitmap image, string title, string? filePath, IReadOnlyList<Drawable>? items = null, int stepStart = 1)
     {
-        var editor = new EditorForm(this, image, title, filePath);
+        var editor = new EditorForm(this, image, title, filePath, items, stepStart);
         editor.FormClosed += (_, _) => _trimTimer.Start();
         editor.Show();
     }

@@ -42,12 +42,18 @@ internal sealed class EditorForm : Form
     private bool _ocrRunning;
     private string _title;
     private string? _filePath;
+    // Salvataggio automatico: parte poco dopo l'ultima modifica (il pulsante Salva non c'è più)
+    private readonly System.Windows.Forms.Timer _autoSave = new() { Interval = 1500 };
+    private bool _saving;
+    private bool _closing;
+    private bool _discardChanges;
     private string? _savedPath;
     private bool _updating;
     private bool _rightClick;
     private string _stepIconLabel = "";
 
-    public EditorForm(AppController app, Bitmap image, string title, string? filePath)
+    /// <param name="items">Gli oggetti letti da un PNG modificabile (<see cref="EditorProject"/>), di cui l'editor diventa proprietario.</param>
+    public EditorForm(AppController app, Bitmap image, string title, string? filePath, IReadOnlyList<Drawable>? items = null, int stepStart = 1)
     {
         _app = app;
         _title = string.IsNullOrWhiteSpace(title) ? L.T("editor.untitled") : title;
@@ -65,11 +71,14 @@ internal sealed class EditorForm : Form
 
         Theme.StyleWindow(this);
         _surface = new Surface(image);
+        if (items is not null) _surface.LoadItems(items, stepStart);
         foreach (var (tool, values) in app.Settings.ToolDefaults)
         {
             if (Enum.TryParse(tool, out ToolKind kind)) _surface.ToolStyles[kind] = Style.FromDictionary(kind, values);
         }
         _surface.StateChanged += (_, _) => UpdateUi();
+        _surface.StateChanged += (_, _) => ScheduleAutoSave();
+        _autoSave.Tick += (_, _) => AutoSaveTick();
         _surface.SizeChanged += (_, _) => LayoutSurface();
         _surface.MouseWheel += OnSurfaceWheel;
         _surface.ContextRequested += (_, location) => ShowContextMenu(location);
@@ -123,7 +132,6 @@ internal sealed class EditorForm : Form
         copyExit.TextImageRelation = TextImageRelation.ImageBeforeText;
         copyExit.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
         _top.Items.Add(new ToolStripSeparator());
-        AddButton(_top, "editor.save", Icons.Glyph(Icons.Save, _iconSize, _ink), () => _ = SaveAsync(false), "Ctrl+S");
         AddButton(_top, "editor.saveAs", Icons.Glyph(Icons.SaveAs, _iconSize, _ink), () => _ = SaveAsync(true), "Ctrl+Shift+S");
         AddButton(_top, "editor.saveExit", Icons.Glyph(Icons.SaveExit, _iconSize, _ink), () => _ = SaveThenCloseAsync(), "Ctrl+Shift+Invio");
         AddButton(_top, "editor.copy", Icons.Glyph(Icons.Copy, _iconSize, _ink), CopyImage, "Ctrl+Shift+C");
@@ -575,33 +583,61 @@ internal sealed class EditorForm : Form
         Close();
     }
 
-    /// <returns>true se l'immagine è stata salvata.</returns>
-    private async Task<bool> SaveAsync(bool askName)
+    private void ScheduleAutoSave()
     {
+        if (!_surface.Modified || _closing) return;
+        _autoSave.Stop();
+        _autoSave.Start();
+    }
+
+    private void AutoSaveTick()
+    {
+        _autoSave.Stop();
+        if (!_surface.Modified || _closing || IsDisposed) return;
+        // Mentre si scrive o si trascina si aspetta: il salvataggio chiuderebbe la casella di testo
+        if (_saving || _surface.IsBusy)
+        {
+            _autoSave.Start();
+            return;
+        }
+        _ = SaveAsync(false, auto: true);
+    }
+
+    /// <param name="auto">Salvataggio automatico: un errore si mostra nella barra di stato, senza finestre.</param>
+    /// <returns>true se l'immagine è stata salvata.</returns>
+    private async Task<bool> SaveAsync(bool askName, bool auto = false)
+    {
+        if (_saving) return false;
+        _saving = true;
+        int version = _surface.ChangeCount;
         try
         {
             using var image = _surface.Render();
+            // Gli oggetti vanno nel PNG: riaprendo il file restano modificabili
+            byte[]? project = _surface.Items.Count > 0 ? EditorProject.Serialize(_surface.Image, _surface.Items, _surface.StepStart) : null;
             string? path;
             if (askName)
             {
-                path = await Destinations.SaveAsAsync(image, _filePath ?? FileNameTemplate.Sanitize(_title), _app, null);
+                path = await Destinations.SaveAsAsync(image, _filePath ?? FileNameTemplate.Sanitize(_title), _app, null, project);
             }
             else if (_filePath is not null)
             {
                 using var copy = new Bitmap(image);
-                string target = _filePath;
+                string target = EditablePath(_filePath);
                 int quality = _app.Settings.JpegQuality;
-                await Task.Run(() => ImageWriter.Save(copy, target, quality));
+                await Task.Run(() => ImageWriter.Save(copy, target, quality, project));
                 path = target;
             }
             else
             {
                 using var capture = new CaptureResult(new Bitmap(image), _title == L.T("editor.untitled") ? "" : _title, "", DateTime.Now);
-                path = await Destinations.SaveToFolderAsync(capture, _app);
+                path = await Destinations.SaveToFolderAsync(capture, _app, project, png: true);
             }
             if (path is null || IsDisposed) return false;
             _filePath = path;
-            _surface.Modified = false;
+            // Una modifica fatta durante il salvataggio resta da salvare
+            if (_surface.ChangeCount == version) _surface.Modified = false;
+            else ScheduleAutoSave();
             ShowMessage(L.T("editor.savedIn", path), path);
             UpdateUi();
             return true;
@@ -609,9 +645,45 @@ internal sealed class EditorForm : Form
         catch (Exception ex)
         {
             Log.Error("Salvataggio dall'editor fallito", ex);
-            MessageBox.Show(this, ex.Message, L.T("dest.failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (auto) ShowMessage(L.T("dest.failed") + ": " + ex.Message, null);
+            else MessageBox.Show(this, ex.Message, L.T("dest.failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    /// <summary>Salvataggio sincrono, quando Windows o il programma si chiudono e non c'è tempo per attendere.</summary>
+    private void SaveNow()
+    {
+        try
+        {
+            using var image = _surface.Render();
+            byte[]? project = _surface.Items.Count > 0 ? EditorProject.Serialize(_surface.Image, _surface.Items, _surface.StepStart) : null;
+            string path = _filePath is not null
+                ? EditablePath(_filePath)
+                : FileNameTemplate.NextFreePath(Path.Combine(_app.Settings.EffectiveOutputFolder, FileNameTemplate.Sanitize(_title) + ".png"));
+            ImageWriter.Save(image, path, _app.Settings.JpegQuality, project);
+            _filePath = path;
+            _surface.Modified = false;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Salvataggio alla chiusura fallito", ex);
+        }
+    }
+
+    /// <summary>
+    /// Dove salvare un file aperto: Salva scrive sempre PNG. Un file di un altro formato (JPG, BMP…) resta com'è
+    /// e accanto nasce il PNG con lo stesso nome (o con un numero, se esiste già).
+    /// </summary>
+    internal static string EditablePath(string path)
+    {
+        if (Path.GetExtension(path).Equals(".png", StringComparison.OrdinalIgnoreCase)) return path;
+        string png = Path.ChangeExtension(path, ".png");
+        return File.Exists(png) ? FileNameTemplate.NextFreePath(png) : png;
     }
 
     private void ShowMessage(string text, string? savedPath)
@@ -977,37 +1049,54 @@ internal sealed class EditorForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         _surface.CommitText();
-        if (_surface.Modified)
+        if (_surface.Modified && !_discardChanges)
         {
-            Activate();
-            var answer = MessageBox.Show(this, L.T("editor.unsaved", _title), "SnapEight", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-            if (answer == DialogResult.Cancel)
+            if (e.CloseReason is CloseReason.UserClosing or CloseReason.None)
             {
+                // Le modifiche si salvano sempre, senza chiedere: la finestra si chiude quando il salvataggio è finito
                 e.Cancel = true;
+                if (!_closing) _ = SaveThenCloseAsync();
                 return;
             }
-            if (answer == DialogResult.Yes)
-            {
-                // Il salvataggio è asincrono: la finestra si chiude da sola quando è finito
-                e.Cancel = true;
-                _ = SaveThenCloseAsync();
-                return;
-            }
+            SaveNow();
         }
+        _autoSave.Stop();
         RememberToolStyles();
         base.OnFormClosing(e);
     }
 
-    /// <summary>Salva (come Ctrl+S) e chiude l'editor; se il salvataggio non riesce o viene annullato, l'editor resta aperto.</summary>
+    /// <summary>
+    /// Salva e chiude l'editor. Se il salvataggio non riesce (o viene annullato) chiede se chiudere senza salvare.
+    /// </summary>
     private async Task SaveThenCloseAsync()
     {
-        if (await SaveAsync(false) && !_surface.Modified && !IsDisposed) Close();
+        if (_closing) return;
+        _closing = true;
+        _autoSave.Stop();
+        try
+        {
+            while (_saving) await Task.Delay(50);
+            if (IsDisposed) return;
+            _surface.CommitText();
+            if (_surface.Modified && !await SaveAsync(false))
+            {
+                if (IsDisposed) return;
+                if (MessageBox.Show(this, L.T("editor.closeUnsaved", _title), "SnapEight", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                _discardChanges = true;
+            }
+        }
+        finally
+        {
+            _closing = false;
+        }
+        if (!IsDisposed) Close();
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _autoSave.Dispose();
             _surface.Dispose();
             foreach (var strip in new ToolStrip[] { _top, _props, _toolBar })
             {

@@ -60,6 +60,16 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   le miniature si preparano in background e restano in cache finché il pannello è aperto. Si importano immagini trascinandole o con Ctrl+V
   (`Destinations.ImportFile`); se il fuoco va a un'altra finestra col tasto premuto, la chiusura aspetta il rilascio (può essere un trascinamento).
 - **Default:** destinazioni File + Appunti, cursore escluso. `AppSettings.DefaultsVersion` + `MigrateDefaults` aggiornano una volta le configurazioni vecchie.
+- **PNG modificabili:** `Editor/EditorProject.cs` mette nel PNG un chunk privato `snEd` (`Output/PngChunks.cs`, CRC a mano) con JSON compresso
+  (`ProjectData` in `AppJsonContext`): sfondo senza oggetti, immagini inserite (una volta sola), oggetti con stile (`Style.ToDictionary`).
+  `AppController.OpenFile` lo legge e riapre gli oggetti (`Surface.LoadItems`); file rovinati o troppo grandi si aprono come immagine normale.
+  Nuovi campi di un oggetto vanno aggiunti in `ToData`/`FromData`.
+- **Salvataggio dell'editor:** niente pulsante Salva. Si salva da solo 1,5 s dopo l'ultima modifica (rimandato se `Surface.IsBusy`) e alla chiusura,
+  sempre in PNG (`EditorForm.EditablePath`: un JPG aperto lascia un PNG accanto). `Surface.ChangeCount` evita di perdere modifiche fatte durante il salvataggio.
+- **✓ / ✗:** dopo un inserimento gli oggetti nuovi restano "in attesa" (`Surface.Pending`) finché sono selezionati; i pulsanti sopra l'angolo
+  in alto a destra confermano o tolgono (`ConfirmPending`, `CancelPending`).
+- **Trasparenza:** l'editor disegna una scacchiera sotto l'immagine; gli appunti hanno PNG + `CF_DIBV5` a 32 bit con alfa (`ImageWriter.BuildDibV5`,
+  pixel trasparenti bianchi per le app che ignorano l'alfa).
 - **PDF:** `Output/PdfWriter.cs`, scritto a mano (una pagina, RGB + `ZLibStream`); è un formato di `ImageWriter` solo in scrittura.
 - **Tema ("scuro professionale"):** `App/Theme.cs` ha le due palette (chiara e scura, accento corallo) e `Theme.Current`; `AppSettings.Theme` è
   `System | Light | Dark`. `Theme.Apply` chiama `Application.SetColorMode` (controlli standard scuri) e imposta `ThemedRenderer` come renderer

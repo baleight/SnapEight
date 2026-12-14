@@ -77,17 +77,20 @@ internal static class Destinations
         FileNameTemplate.Expand(s.FileNameTemplate, new FileNameContext(c.Time, c.Title, c.Process, c.Image.Width, c.Image.Height, s.Counter));
 
     /// <summary>Salva senza chiedere, nella cartella e con il nome delle impostazioni. La codifica avviene fuori dal thread dell'interfaccia.</summary>
-    public static async Task<string?> SaveToFolderAsync(CaptureResult capture, AppController app)
+    /// <param name="project">Gli oggetti dell'editor, da conservare nel PNG.</param>
+    /// <param name="png">Salva in PNG qualunque sia il formato delle impostazioni (salvataggi dall'editor).</param>
+    public static async Task<string?> SaveToFolderAsync(CaptureResult capture, AppController app, byte[]? project = null, bool png = false)
     {
         var s = app.Settings;
-        string path = Path.Combine(s.EffectiveOutputFolder, DefaultName(capture, s) + "." + ImageWriter.NormalizeFormat(s.Format));
+        string format = png || project is not null ? "png" : ImageWriter.NormalizeFormat(s.Format);
+        string path = Path.Combine(s.EffectiveOutputFolder, DefaultName(capture, s) + "." + format);
         if (File.Exists(path))
         {
             if (s.FileExists == "Number") path = FileNameTemplate.NextFreePath(path);
             else if (s.FileExists == "Ask" &&
                      MessageBox.Show(L.T("file.overwrite", path), "SnapEight", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
-                return await SaveAsAsync(capture.Image, DefaultName(capture, s), app, capture);
+                return await SaveAsAsync(capture.Image, DefaultName(capture, s), app, capture, project);
             }
         }
 
@@ -99,14 +102,15 @@ internal static class Destinations
 
         using var copy = new Bitmap(capture.Image);
         int quality = s.JpegQuality;
-        await Task.Run(() => ImageWriter.Save(copy, path, quality));
+        await Task.Run(() => ImageWriter.Save(copy, path, quality, project));
         capture.FilePath = path;
         AfterSave(path, app);
         return path;
     }
 
     /// <summary>Dialogo "Salva con nome"; restituisce il percorso o null se annullato.</summary>
-    public static async Task<string?> SaveAsAsync(Bitmap image, string suggestedName, AppController app, CaptureResult? capture)
+    /// <param name="project">Gli oggetti dell'editor; si conservano solo se l'utente sceglie PNG.</param>
+    public static async Task<string?> SaveAsAsync(Bitmap image, string suggestedName, AppController app, CaptureResult? capture, byte[]? project = null)
     {
         var s = app.Settings;
         string format = ImageWriter.NormalizeFormat(s.Format);
@@ -125,7 +129,7 @@ internal static class Destinations
         string path = dialog.FileName;
         using var copy = new Bitmap(image);
         int quality = s.JpegQuality;
-        await Task.Run(() => ImageWriter.Save(copy, path, quality));
+        await Task.Run(() => ImageWriter.Save(copy, path, quality, project));
         if (capture is not null) capture.FilePath = path;
         AfterSave(path, app);
         return path;

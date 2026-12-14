@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SnapEight.App;
+using SnapEight.Editor;
 
 namespace SnapEight.Settings;
 
@@ -171,4 +172,5 @@ internal sealed class AppSettings
 [JsonSerializable(typeof(AppSettings))]
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(GitHubRelease))]
+[JsonSerializable(typeof(ProjectData))]
 internal sealed partial class AppJsonContext : JsonSerializerContext;
