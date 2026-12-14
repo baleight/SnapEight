@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SnapEight.Settings;
@@ -24,8 +25,19 @@ internal static class UpdateChecker
 {
     private const string Repo = "baleight/SnapEight";
     private const string DownloadPrefix = "https://github.com/" + Repo + "/releases/download/";
+    private const long MaxInstallerBytes = 300L * 1024 * 1024;
 
-    internal sealed record UpdateInfo(Version Version, string InstallerUrl);
+    /// <summary>
+    /// Chiave pubblica (ECDSA P-256) che firma gli installer: si avvia solo un installer con una firma valida, anche se
+    /// qualcuno pubblicasse una release con l'account GitHub. La privata è fuori dal repository (tools/SignRelease).
+    /// </summary>
+    internal const string PublicKey =
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAk3f5X4XPr3MJVzcZbSd3kSbgZOFzJiDUSjoh+dDhkHneaTMgFNsp2qcRCLisDGsQYFvNdgmWGqECGeNbxVd0Q==";
+
+    internal sealed record UpdateInfo(Version Version, string InstallerUrl, string SignatureUrl);
+
+    /// <summary>Dove si scaricano gli aggiornamenti: una cartella dell'utente, non la %TEMP% condivisa con tutti i programmi.</summary>
+    private static string UpdatesFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SnapEight", "Updates");
 
     private static HttpClient CreateClient()
     {
@@ -53,25 +65,103 @@ internal static class UpdateChecker
         var latest = new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build));
         if (latest <= CurrentVersion()) return null;
 
+        return FindInstaller(release, latest);
+    }
+
+    /// <summary>L'installer della release e la sua firma (<c>.sig</c>), tutti e due scaricabili solo da questo repository.</summary>
+    internal static UpdateInfo? FindInstaller(GitHubRelease release, Version version)
+    {
         var installer = release.Assets.FirstOrDefault(a =>
             a.Name.StartsWith("SnapEight-Setup", StringComparison.OrdinalIgnoreCase) &&
             a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
             a.Url.StartsWith(DownloadPrefix, StringComparison.Ordinal));
-        return installer is null ? null : new UpdateInfo(latest, installer.Url);
+        if (installer is null) return null;
+        var signature = release.Assets.FirstOrDefault(a =>
+            a.Name.Equals(installer.Name + ".sig", StringComparison.OrdinalIgnoreCase) &&
+            a.Url.StartsWith(DownloadPrefix, StringComparison.Ordinal));
+        if (signature is null)
+        {
+            Log.Warn("Aggiornamento " + version + " senza firma: ignorato");
+            return null;
+        }
+        return new UpdateInfo(version, installer.Url, signature.Url);
     }
 
-    /// <summary>Scarica l'installer nella cartella temporanea e lo avvia in modo guidato ma senza domande.</summary>
+    /// <summary>Vero se <paramref name="signature"/> è la firma del file fatta con la chiave privata di <paramref name="publicKey"/>.</summary>
+    internal static bool VerifyInstaller(string file, byte[] signature, string publicKey = PublicKey)
+    {
+        if (signature.Length == 0) return false;
+        try
+        {
+            using var key = ECDsa.Create();
+            key.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKey), out _);
+            using var stream = File.OpenRead(file);
+            return key.VerifyData(stream, signature, HashAlgorithmName.SHA256);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Scarica installer e firma in una cartella nuova, verifica la firma e solo allora avvia l'installer in modo guidato ma
+    /// senza domande. Firma mancante o sbagliata: il file si cancella e si lancia <see cref="InvalidDataException"/>.
+    /// </summary>
     public static async Task DownloadAndStartAsync(UpdateInfo update)
     {
-        string path = Path.Combine(Path.GetTempPath(), $"SnapEight-Setup-{update.Version}.exe");
+        CleanOldDownloads();
+        string folder = Path.Combine(UpdatesFolder, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, $"SnapEight-Setup-{update.Version}.exe");
+        byte[] signature;
         using (var http = CreateClient())
         {
-            await using var source = await http.GetStreamAsync(update.InstallerUrl);
+            signature = await DownloadAsync(http, update.SignatureUrl, 1024);
             await using var target = File.Create(path);
+            await using var source = new MemoryStream(await DownloadAsync(http, update.InstallerUrl, MaxInstallerBytes));
             await source.CopyToAsync(target);
         }
-        Log.Info("Installer scaricato: " + path);
+        if (!VerifyInstaller(path, signature))
+        {
+            TryDelete(folder);
+            Log.Error("Firma dell'aggiornamento " + update.Version + " non valida: installer cancellato, non avviato");
+            throw new InvalidDataException("firma non valida");
+        }
+        Log.Info("Installer scaricato e firma verificata: " + path);
         Process.Start(new ProcessStartInfo(path, "/SILENT") { UseShellExecute = true });
+    }
+
+    /// <summary>Scarica al massimo <paramref name="limit"/> byte; l'indirizzo finale (dopo i reindirizzamenti) deve essere HTTPS.</summary>
+    private static async Task<byte[]> DownloadAsync(HttpClient http, string url, long limit)
+    {
+        using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+        if (response.RequestMessage?.RequestUri?.Scheme != Uri.UriSchemeHttps) throw new InvalidDataException("download non HTTPS");
+        if (response.Content.Headers.ContentLength > limit) throw new InvalidDataException("file troppo grande");
+        await using var source = await response.Content.ReadAsStreamAsync();
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81920];
+        int read;
+        while ((read = await source.ReadAsync(chunk)) > 0)
+        {
+            if (buffer.Length + read > limit) throw new InvalidDataException("file troppo grande");
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+
+    /// <summary>Cancella i download degli aggiornamenti precedenti (l'installer avviato l'ultima volta ha già finito).</summary>
+    private static void CleanOldDownloads()
+    {
+        if (!Directory.Exists(UpdatesFolder)) return;
+        foreach (string dir in Directory.EnumerateDirectories(UpdatesFolder)) TryDelete(dir);
+    }
+
+    private static void TryDelete(string folder)
+    {
+        try { Directory.Delete(folder, true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn("Pulizia aggiornamenti: " + ex.Message); }
     }
 
     public static bool IsDue(AppSettings settings) =>

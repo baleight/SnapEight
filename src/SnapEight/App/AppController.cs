@@ -73,6 +73,10 @@ internal sealed class AppController : ApplicationContext
             await UpdateChecker.DownloadAndStartAsync(update);
             Execute(AppCommand.Exit);
         }
+        catch (InvalidDataException ex) when (ex.Message == "firma non valida")
+        {
+            _tray.ShowBalloon(L.T("update.title"), L.T("update.badSignature"), error: true);
+        }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or System.ComponentModel.Win32Exception)
         {
             Log.Error("Aggiornamento non riuscito", ex);
@@ -130,6 +134,9 @@ internal sealed class AppController : ApplicationContext
         }
     }
 
+    /// <summary>Un file che la riga di comando può aprire nell'editor: deve esistere ed essere un'immagine.</summary>
+    internal static bool IsOpenableFile(string path) => ImageWriter.IsImageFile(path) && File.Exists(path);
+
     /// <summary>Argomenti della riga di comando, di questa istanza o inoltrati da una successiva.</summary>
     public void HandleArgs(string[] args)
     {
@@ -146,13 +153,17 @@ internal sealed class AppController : ApplicationContext
                 case "--ocr": Execute(AppCommand.CaptureText); break;
                 case "--fullscreen": Execute(AppCommand.CaptureFullScreen, null); break;
                 case "--monitor": Execute(AppCommand.CaptureFullScreen, Next()); break;
-                case "--file": Execute(AppCommand.OpenFile, Next()); break;
+                case "--file" when Next() is { } path:
+                    if (IsOpenableFile(path)) Execute(AppCommand.OpenFile, path);
+                    else Log.Warn("--file ignorato: non è un'immagine esistente: " + path);
+                    break;
+                case "--file": Execute(AppCommand.OpenFile); break;
                 case "--clipboard": Execute(AppCommand.OpenClipboard); break;
                 case "--settings": Execute(AppCommand.Settings); break;
                 case "--history": Execute(AppCommand.History); break;
                 case "--exit": Execute(AppCommand.Exit); break;
                 default:
-                    if (File.Exists(args[i])) Execute(AppCommand.OpenFile, args[i]);
+                    if (IsOpenableFile(args[i])) Execute(AppCommand.OpenFile, args[i]);
                     else Log.Warn("Argomento sconosciuto: " + args[i]);
                     break;
             }
@@ -181,7 +192,7 @@ internal sealed class AppController : ApplicationContext
                     break;
                 case AppCommand.OpenFolder:
                     Directory.CreateDirectory(Settings.EffectiveOutputFolder);
-                    Process.Start(new ProcessStartInfo(Settings.EffectiveOutputFolder) { UseShellExecute = true });
+                    Destinations.OpenFolder(Settings.EffectiveOutputFolder);
                     break;
                 case AppCommand.History: ShowHistory(); break;
                 case AppCommand.About:

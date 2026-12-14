@@ -104,7 +104,7 @@ internal sealed class StampGrid : Control
         Section(L.T("stamp.symbols"), Emoji(Stamps.Symbols));
         Section(L.T("stamp.mine"), MyStamps(folder),
             (L.T("stamp.browse"), browse),
-            (L.T("stamp.openFolder"), () => Process.Start(new ProcessStartInfo(EnsureFolder(folder)) { UseShellExecute = true })));
+            (L.T("stamp.openFolder"), () => Destinations.OpenFolder(EnsureFolder(folder))));
 
         Size = new Size(width, y + _pad);
     }

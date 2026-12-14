@@ -267,6 +267,7 @@
   "update.title": "SnapEight update",
   "update.available": "Version {0} is available. Click here to download and install it.",
   "update.downloading": "Downloading the update…",
+  "update.badSignature": "The downloaded update does not carry a valid SnapEight signature: it was not installed.",
   "update.failed": "Update failed: {0}",
   "settings.save": "Save"
 }

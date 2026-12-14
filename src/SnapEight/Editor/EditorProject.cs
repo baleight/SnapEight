@@ -18,7 +18,8 @@ internal static class EditorProject
     private const int CurrentVersion = 1;
     private const int MaxChunkBytes = 256 * 1024 * 1024;
     private const int MaxJsonBytes = 512 * 1024 * 1024;
-    private const int MaxSide = 30000;
+    private const int MaxSide = ImageWriter.MaxSide;
+    private const int MaxItems = 10_000, MaxPointValues = 400_000, MaxText = 100_000;
 
     /// <summary>Il contenuto del chunk: JSON compresso.</summary>
     public static byte[] Serialize(Bitmap background, IReadOnlyList<Drawable> items, int stepStart)
@@ -64,10 +65,25 @@ internal static class EditorProject
             if (Decompress(chunk) is not { } json) return null;
             var data = JsonSerializer.Deserialize(json, AppJsonContext.Default.ProjectData);
             if (data is null || data.Version < 1 || data.Width is <= 0 or > MaxSide || data.Height is <= 0 or > MaxSide) return null;
+            if (data.Items?.Count > MaxItems || data.Items?.Any(i => i.Points?.Length > MaxPointValues || i.Text?.Length > MaxText) == true)
+                throw new InvalidDataException("Troppi oggetti o oggetti troppo grandi");
 
-            background = FromPngBase64(data.Background);
-            if (background is null || background.Width != data.Width || background.Height != data.Height) throw new InvalidDataException("Sfondo non valido");
-            foreach (string encoded in data.Images ?? []) images.Add(FromPngBase64(encoded) ?? throw new InvalidDataException("Immagine non valida"));
+            // Un solo budget di pixel per lo sfondo e tutte le immagini inserite
+            long pixels = 0;
+            Bitmap Decode(string? encoded)
+            {
+                var image = FromPngBase64(encoded) ?? throw new InvalidDataException("Immagine non valida");
+                pixels += (long)image.Width * image.Height;
+                if (pixels > ImageWriter.MaxPixels)
+                {
+                    image.Dispose();
+                    throw new InvalidDataException("Immagini salvate troppo grandi");
+                }
+                return image;
+            }
+            background = Decode(data.Background);
+            if (background.Width != data.Width || background.Height != data.Height) throw new InvalidDataException("Sfondo non valido");
+            foreach (string encoded in data.Images ?? []) images.Add(Decode(encoded));
             var items = new List<Drawable>();
             foreach (var item in data.Items ?? [])
             {

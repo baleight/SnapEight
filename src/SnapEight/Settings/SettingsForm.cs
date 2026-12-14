@@ -291,7 +291,12 @@ internal sealed class SettingsPanel : UserControl
         folderRow.Controls.Add(folder, 0, 0);
         folderRow.Controls.Add(browse, 1, 0);
         AddRow("settings.folder", folderRow);
-        _apply.Add(() => _settings.OutputFolder = folder.Text.Trim());
+        _apply.Add(() =>
+        {
+            // Se la cartella non è cambiata, una cartella bloccata resta bloccata: va scelta di nuovo per renderla fidata
+            string chosen = folder.Text.Trim();
+            if (!_settings.OutputFolderBlocked || chosen != _settings.OutputFolder) _settings.SetOutputFolder(chosen);
+        });
 
         var template = AddText("settings.template", _settings.FileNameTemplate, v => _settings.FileNameTemplate = v);
         var preview = AddRow("", new Label { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(3, 0, 3, 6) });

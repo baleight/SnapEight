@@ -1,7 +1,12 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using SnapEight.App;
 using SnapEight.Localization;
 using SnapEight.Settings;
+
+// Le DLL di Windows chiamate con LibraryImport si caricano solo da System32: una DLL con lo stesso nome messa accanto
+// all'exe (per esempio nella cartella Download) non viene mai usata.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace SnapEight;
 

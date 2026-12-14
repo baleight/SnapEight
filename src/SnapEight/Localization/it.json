@@ -268,5 +268,6 @@
   "update.available": "Nuova versione {0} disponibile. Clicca qui per scaricarla e installarla.",
   "update.downloading": "Scarico l'aggiornamento…",
   "update.failed": "Aggiornamento non riuscito: {0}",
+  "update.badSignature": "L'aggiornamento scaricato non ha una firma valida di SnapEight: non è stato installato.",
   "settings.save": "Salva"
 }

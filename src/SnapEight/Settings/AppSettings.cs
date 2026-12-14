@@ -82,9 +82,61 @@ internal sealed class AppSettings
     [JsonIgnore] public string StampsFolder => Path.Combine(Path.GetDirectoryName(FilePath) ?? AppContext.BaseDirectory, "Stamps");
 
     [JsonIgnore]
-    public string EffectiveOutputFolder => string.IsNullOrWhiteSpace(OutputFolder)
+    public string EffectiveOutputFolder => string.IsNullOrWhiteSpace(OutputFolder) || OutputFolderBlocked
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Screenshots")
         : Environment.ExpandEnvironmentVariables(OutputFolder);
+
+    /// <summary>
+    /// La cartella di rete di un settings.json portable non scelta dall'utente su questo PC: si usa la cartella predefinita.
+    /// Uno zip con l'exe e un settings.json preparato non può così mandare le catture sul server di qualcun altro.
+    /// </summary>
+    [JsonIgnore] internal bool OutputFolderBlocked { get; private set; }
+
+    private const string TrustKey = @"Software\SnapEight";
+    private const string TrustValue = "TrustedOutputFolder";
+
+    /// <summary>Vero per cartelle di rete: \\server\condivisione, \\?\UNC\…, percorsi di dispositivo e unità di rete.</summary>
+    internal static bool IsNetworkPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string expanded = Environment.ExpandEnvironmentVariables(path.Trim());
+        if (expanded.StartsWith(@"\\?\", StringComparison.Ordinal) && expanded.Length > 6 && char.IsAsciiLetter(expanded[4]) && expanded[5] == ':')
+            expanded = expanded[4..];   // \\?\C:\… è un percorso locale lungo
+        if (expanded.StartsWith(@"\\", StringComparison.Ordinal) || expanded.StartsWith("//", StringComparison.Ordinal)) return true;
+        try
+        {
+            string? root = Path.GetPathRoot(Path.GetFullPath(expanded));
+            return !string.IsNullOrEmpty(root) && new DriveInfo(root).DriveType == DriveType.Network;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            return true;   // percorso strano: meglio considerarlo non fidato
+        }
+    }
+
+    /// <summary>La cartella scelta dall'utente nelle impostazioni di questo PC (registro dell'utente).</summary>
+    private static string? TrustedOutputFolder()
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(TrustKey);
+        return key?.GetValue(TrustValue) as string;
+    }
+
+    /// <summary>Chiamato quando l'utente sceglie la cartella dalle impostazioni: una cartella di rete diventa fidata su questo PC.</summary>
+    public void SetOutputFolder(string folder)
+    {
+        OutputFolder = folder;
+        OutputFolderBlocked = false;
+        if (!IsNetworkPath(folder)) return;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(TrustKey);
+            key.SetValue(TrustValue, folder);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Log.Error("Registrazione della cartella fidata fallita", ex);
+        }
+    }
 
     public static AppSettings Load()
     {
@@ -111,7 +163,8 @@ internal sealed class AppSettings
         }
     }
 
-    internal static AppSettings LoadFrom(string path, bool portable = false)
+    /// <param name="trustedFolder">La cartella fidata di questo PC; null = letta dal registro (i test la passano).</param>
+    internal static AppSettings LoadFrom(string path, bool portable = false, Func<string?>? trustedFolder = null)
     {
         AppSettings? settings = null;
         try
@@ -132,6 +185,12 @@ internal sealed class AppSettings
         settings ??= new AppSettings { DefaultsVersion = CurrentDefaultsVersion };
         settings.FilePath = path;
         settings.Portable = portable;
+        if (portable && IsNetworkPath(settings.OutputFolder) &&
+            !string.Equals((trustedFolder ?? TrustedOutputFolder)()?.Trim(), settings.OutputFolder.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            settings.OutputFolderBlocked = true;
+            Log.Warn("Cartella catture di rete nel settings.json portable ignorata (non scelta su questo PC): " + settings.OutputFolder);
+        }
         settings.JpegQuality = Math.Clamp(settings.JpegQuality, 1, 100);
         settings.StampScale = Math.Clamp(settings.StampScale, 50, 300);
         if (settings.Destinations.Count == 0) settings.Destinations.AddRange(DefaultDestinations);

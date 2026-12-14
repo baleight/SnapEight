@@ -7,3 +7,7 @@ greenshot-main/
 
 # Pacchetti MSIX generati da installer/msix/Build-Msix.ps1
 artifacts/
+
+# Chiavi di firma: non vanno mai nel repository
+*.pem
+*.key

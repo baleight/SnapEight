@@ -1,30 +1,123 @@
-# SnapEight
+<p align="center">
+  <img src="assets/icon_S8.png" width="112" alt="SnapEight">
+</p>
 
-Cattura schermo, annotazione e OCR per Windows 11. Gratuito, veloce e leggero: WinForms + GDI/GDI+, nessuna dipendenza NuGet.
+<h1 align="center">SnapEight</h1>
 
-Screen capture, annotation and OCR for Windows 11. Free, fast and lightweight.
+<p align="center">
+  Cattura schermo, annotazione e OCR per Windows 10 e 11.<br>
+  Gratuito, veloce e leggero: si apre in un istante e resta nel tray.
+</p>
+
+<p align="center">
+  <a href="https://github.com/baleight/SnapEight/releases/latest"><b>⬇ Scarica l'ultima versione</b></a>
+  ·
+  <a href="#english">English</a>
+</p>
+
+---
 
 ## Funzioni
 
-- Cattura di area, finestra, schermo intero o monitor, con hotkey globali e icona nel tray
-- Editor con frecce, forme, testo, numeri di passo, timbri, evidenziatore, offuscamento, lente, ritaglio
-- **Testo (OCR):** le parole riconosciute si evidenziano direttamente nell'immagine; trascina per selezionarle, Ctrl+C per copiarle (usa il motore OCR integrato in Windows, offline)
-- Storico delle catture, interfaccia in italiano e inglese
+**Cattura**
+- Area, finestra, finestra attiva, schermo intero o un singolo monitor; ripeti l'ultima area con un tasto
+- Lo schermo si congela all'istante (50–100 ms anche con due monitor), con lente d'ingrandimento e misure in pixel
+- Dopo la cattura l'immagine è già **salvata nella cartella catture e copiata negli appunti**, e si apre lo **Storico Catture**
 
-Le funzioni complete sono in `SPECIFICA_TECNICA.md`.
+**Editor**
+- Frecce, linee, forme, mano libera, testo, fumetti, numeri di passo, graffe, timbri ed emoji, evidenziatore, offuscamento, lente, ritaglio
+- Stili rapidi per ogni strumento, annulla/ripeti illimitato, tela che si allarga quando un oggetto esce dal bordo
+- ✓ / ✗ sull'oggetto appena inserito per confermarlo o toglierlo
+- **Salvataggio automatico** in PNG; gli oggetti restano **modificabili**: riapri il file e cambia il testo di un fumetto o sposta una freccia
+- Esporta in PNG, JPG, BMP, GIF, TIFF o PDF; negli appunti la trasparenza resta
+
+**Testo (OCR)**
+- Le parole riconosciute si evidenziano nell'immagine: trascina per selezionarle, Ctrl+C per copiarle
+- Usa il motore OCR integrato in Windows: funziona offline, niente viaggia in rete
+
+**Storico Catture**
+- Clic sull'icona del tray: le ultime catture con miniature, apri, copia, trascina in altre app
+- Trascina dentro un'immagine o premi Ctrl+V per aggiungerla
+
+**Altro**
+- Tema chiaro e scuro (segue Windows), interfaccia in italiano e inglese
+- Avvio con Windows, aggiornamenti automatici firmati
+
+## Tasti predefiniti
+
+| Tasto | Azione |
+|---|---|
+| `Stamp` | Cattura un'area |
+| `Alt+Stamp` | Cattura una finestra |
+| `Ctrl+Stamp` | Schermo intero |
+| `Maiusc+Stamp` | Ripeti l'ultima area |
+| `Ctrl+Maiusc+Stamp` | Cattura un'area e riconosce il testo |
+
+Nell'editor: `Ctrl+Invio` copia e chiude, `Ctrl+Maiusc+Invio` salva e chiude, `Ctrl+Z` / `Ctrl+Y` annulla e ripeti.
+Tutti i tasti si cambiano nelle impostazioni. Al primo avvio SnapEight propone di prendere il tasto Stamp, che Windows assegna allo Strumento di cattura.
+
+## Installazione
+
+1. Scarica `SnapEight-Setup-X.Y.Z.exe` dalle [release](https://github.com/baleight/SnapEight/releases/latest).
+2. Avvialo: si installa per il tuo utente, senza diritti di amministratore.
+3. SnapEight parte nel tray, vicino all'orologio. Clic sinistro: Storico Catture; clic destro: menu.
+
+Requisiti: Windows 10 (2004) o Windows 11, 64 bit.
+
+Windows SmartScreen può avvisare che l'editore non è riconosciuto: l'installer non ha un certificato a pagamento.
+Puoi verificarne l'autenticità con la firma qui sotto.
+
+## Sicurezza e privacy
+
+- **Nessun dato inviato:** niente account, niente statistiche d'uso. L'unica richiesta in rete è il controllo degli aggiornamenti
+  (una volta al giorno; si disattiva con `"CheckForUpdates": false` in `settings.json`), che legge la pagina pubblica delle release di questo repository.
+- **Aggiornamenti firmati:** ogni installer pubblicato ha una firma ECDSA (`.sig`). SnapEight installa un aggiornamento solo se la firma
+  corrisponde alla chiave pubblica incorporata nel programma; un file manomesso o pubblicato da altri non viene mai avviato.
+- **Protezioni locali:** le DLL di sistema si caricano solo da System32, i comandi tra istanze arrivano solo dal tuo utente e mai dalla rete,
+  le cartelle si aprono con Esplora file senza eseguire percorsi, le immagini preparate apposta per esaurire la memoria vengono rifiutate.
+
+Hai trovato un problema di sicurezza? Scrivi da [Issues](https://github.com/baleight/SnapEight/issues) senza dettagli pubblici,
+ti risponderò per avere le informazioni in privato.
+
+## Riga di comando
+
+Con SnapEight già in esecuzione i comandi vengono passati all'istanza attiva:
+
+```
+SnapEight.exe --region | --window | --activewindow | --fullscreen | --monitor N|all | --last | --ocr
+SnapEight.exe --file immagine.png | --clipboard | --history | --settings | --exit
+```
 
 ## Compilare
 
-Serve l'SDK .NET 10 (vedi `global.json`).
+Serve l'SDK .NET 10 (vedi `global.json`). Nessuna dipendenza NuGet: WinForms, GDI/GDI+ e le API di Windows.
 
 ```powershell
-dotnet build SnapEight.slnx
-dotnet test SnapEight.slnx
+dotnet build SnapEight.slnx                                   # compila (gli avvisi sono errori)
+dotnet test SnapEight.slnx                                    # test xUnit
 dotnet publish src\SnapEight\SnapEight.csproj -c Release   # exe autonomo single-file
 ```
 
-Note per chi contribuisce in `CLAUDE.md`.
+L'installer si crea con [Inno Setup](https://jrsoftware.org/isinfo.php) da `installer/SnapEight.iss`; la firma degli aggiornamenti con
+`tools/SignRelease`. Note per chi contribuisce in [`CLAUDE.md`](CLAUDE.md), funzioni complete in [`SPECIFICA_TECNICA.md`](SPECIFICA_TECNICA.md).
 
 ## Licenza
 
-MIT, vedi `LICENSE`.
+[MIT](LICENSE).
+
+---
+
+## English
+
+**SnapEight** is a free, fast and lightweight screen capture, annotation and OCR tool for Windows 10 and 11.
+
+- Capture a region, window, full screen or monitor with global hotkeys (`PrintScreen` and its combinations); the image is saved,
+  copied to the clipboard and shown in the capture history right away.
+- Annotate with arrows, shapes, text, callouts, step numbers, stamps, highlighter, blur and magnifier. The editor saves automatically to PNG and
+  objects stay **editable** when you reopen the file.
+- Offline OCR with the Windows built-in engine: select recognized words right on the image and copy them.
+- Light and dark theme, Italian and English UI.
+- **Privacy and security:** no accounts or telemetry; updates are checked once a day and installed only if the ECDSA signature matches the
+  public key built into the app.
+
+[Download the latest release](https://github.com/baleight/SnapEight/releases/latest) · MIT license.

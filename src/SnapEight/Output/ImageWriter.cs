@@ -73,8 +73,22 @@ internal static class ImageWriter
         return ToArgb(source);
     }
 
+    /// <summary>Limiti di un'immagine da aprire: lato e area (250 milioni di pixel sono circa 1 GB in memoria).</summary>
+    internal const int MaxSide = 30000;
+    internal const long MaxPixels = 250_000_000;
+    /// <summary>Limite dei dati di un'immagine negli appunti o in un trascinamento.</summary>
+    internal const long MaxStreamBytes = 256L * 1024 * 1024;
+
+    /// <summary>Un'immagine troppo grande (file preparato apposta o rovinato) si rifiuta invece di esaurire la memoria.</summary>
+    internal static void CheckSize(int width, int height)
+    {
+        if (width <= 0 || height <= 0 || width > MaxSide || height > MaxSide || (long)width * height > MaxPixels)
+            throw new InvalidDataException($"Immagine troppo grande: {width}x{height}");
+    }
+
     public static Bitmap ToArgb(Image source)
     {
+        CheckSize(source.Width, source.Height);
         var result = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(result);
         g.DrawImage(source, new Rectangle(0, 0, source.Width, source.Height));
@@ -163,6 +177,7 @@ internal static class ImageWriter
         {
             if (Clipboard.GetDataObject()?.GetData("PNG") is Stream png)
             {
+                if (png.CanSeek && png.Length > MaxStreamBytes) throw new InvalidDataException("Immagine negli appunti troppo grande");
                 using (png)
                 using (var source = Image.FromStream(png))
                 {
@@ -206,6 +221,7 @@ internal static class ImageWriter
             {
                 if (data.GetDataPresent(format) && data.GetData(format) is Stream stream)
                 {
+                    if (stream.CanSeek && stream.Length > MaxStreamBytes) throw new InvalidDataException("Immagine trascinata troppo grande");
                     using (stream)
                     using (var source = Image.FromStream(stream))
                     {

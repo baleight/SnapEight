@@ -78,8 +78,17 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   le finestre già aperte non cambiano tema. Niente `SystemColors` nel codice nuovo: si usano i colori di `Theme.Current`.
   Le impostazioni non hanno più schede: `SettingsPanel` ha la navigazione a sinistra (`NavItem`), in alto nella versione `compact` dello storico.
 - **Aggiornamenti:** `UpdateChecker` legge l'ultima release di `baleight/SnapEight` su GitHub, 20 s dopo l'avvio e al massimo una volta al giorno
-  (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe`
-  e lo avvia con `/SILENT`. Per ogni release va allegato l'installer con quel nome.
+  (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe` e la sua
+  firma `.sig` in `%LOCALAPPDATA%\SnapEight\Updates\<guid>`, verifica la firma ECDSA con `UpdateChecker.PublicKey` e solo allora lo avvia con `/SILENT`.
+  Senza `.sig` valido l'aggiornamento non si installa.
+- **Rilascio:** `dotnet publish` → ISCC → `dotnet run --project tools/SignRelease -- sign <installer>` → `gh release create vX.Y.Z <installer> <installer>.sig`.
+  La chiave privata è in `%USERPROFILE%\.snapeight\release-signing-key.pem` (mai nel repository: `*.pem` è in `.gitignore`); se si perde, serve una
+  chiave nuova (`keygen`), la nuova pubblica in `PublicKey` e un'installazione a mano della versione che la contiene.
+- **Sicurezza (non togliere):** DLL di sistema solo da System32 (`DefaultDllImportSearchPaths` in `Program.cs`); cartelle aperte con
+  `Destinations.OpenFolder` (`%WINDIR%\explorer.exe`, mai `ShellExecute` su percorsi delle impostazioni); pipe dell'istanza singola solo per
+  l'utente corrente e mai dalla rete (`SingleInstance.CreateSecurity`), messaggi ≤ 64 KB e 32 argomenti; `--file` apre solo immagini esistenti;
+  in modalità portable una cartella catture di rete vale solo se scelta su questo PC (`HKCU\Software\SnapEight\TrustedOutputFolder`);
+  i nomi dei file restano dentro la cartella (`Destinations.InsideFolder`); immagini ≤ 30000 px di lato e 250 milioni di pixel (`ImageWriter.CheckSize`).
 - **Log:** `%LOCALAPPDATA%\SnapEight\log.txt`, con i tempi di avvio, dell'overlay e dell'OCR.
 - **Publish:** non usare `EnableCompressionInSingleFile`: l'exe scende a 68 MB ma l'avvio raddoppia e la memoria privata
   passa da 29 a 121 MB.

@@ -24,7 +24,8 @@ internal static partial class FileNameTemplate
 
         var parts = template.Split('\\', '/')
             .Select(segment => Sanitize(Variable().Replace(segment, match => Sanitize(Value(match, context)))))
-            .Where(segment => segment.Length > 0)
+            // "." e ".." (o solo punti e spazi) porterebbero il file fuori dalla cartella delle catture
+            .Where(segment => segment.Trim('.', ' ').Length > 0)
             .ToList();
         if (parts.Count == 0) parts.Add(context.Time.ToString("yyyy-MM-dd_HHmmss"));
         return Path.Combine([.. parts]);

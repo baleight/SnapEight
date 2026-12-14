@@ -83,7 +83,7 @@ internal static class Destinations
     {
         var s = app.Settings;
         string format = png || project is not null ? "png" : ImageWriter.NormalizeFormat(s.Format);
-        string path = Path.Combine(s.EffectiveOutputFolder, DefaultName(capture, s) + "." + format);
+        string path = InsideFolder(s.EffectiveOutputFolder, DefaultName(capture, s) + "." + format);
         if (File.Exists(path))
         {
             if (s.FileExists == "Number") path = FileNameTemplate.NextFreePath(path);
@@ -165,9 +165,43 @@ internal static class Destinations
         return target;
     }
 
+    /// <summary>
+    /// Il percorso del file dentro la cartella delle catture. Se il nome (dal modello) portasse fuori dalla cartella,
+    /// si usa solo il nome del file, ripulito.
+    /// </summary>
+    internal static string InsideFolder(string folder, string relativeName)
+    {
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
+        string full = Path.GetFullPath(Path.Combine(root, relativeName));
+        if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return full;
+        Log.Warn("Nome di file fuori dalla cartella delle catture: " + relativeName);
+        string name = FileNameTemplate.Sanitize(Path.GetFileName(relativeName));
+        return Path.Combine(root, name.Trim('.', ' ').Length > 0 ? name : "capture" + Path.GetExtension(relativeName));
+    }
+
+    /// <summary>Esplora file di Windows, col percorso completo: mai un explorer.exe trovato in un'altra cartella.</summary>
+    private static string Explorer => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+
     public static void ShowInExplorer(string path)
     {
         if (!File.Exists(path)) return;
-        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+        Process.Start(new ProcessStartInfo(Explorer, $"/select,\"{Path.GetFullPath(path)}\"") { UseShellExecute = false });
+    }
+
+    /// <summary>
+    /// Apre una cartella in Esplora file. Solo cartelle esistenti e senza "aprire" il percorso con la shell: un percorso
+    /// delle impostazioni che puntasse a un programma non viene mai eseguito.
+    /// </summary>
+    public static void OpenFolder(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            Log.Warn("Cartella da aprire inesistente: " + folder);
+            return;
+        }
+        // "C:\" diventa "C:\." perché la barra finale non chiuda le virgolette dell'argomento
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        if (full.EndsWith(Path.DirectorySeparatorChar)) full += ".";
+        Process.Start(new ProcessStartInfo(Explorer, $"\"{full}\"") { UseShellExecute = false });
     }
 }
