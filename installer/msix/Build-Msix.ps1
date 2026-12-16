@@ -6,17 +6,29 @@
 #
 # Per una prova locale (solo se il certificato è considerato attendibile, serve amministratore):
 #   .\installer\msix\Build-Msix.ps1 -SelfSign
+#
+# Per una prova locale senza certificato (serve la Modalità sviluppatore di Windows):
+#   .\installer\msix\Build-Msix.ps1 -Register
 param(
     [string]$IdentityName = 'SnapEight.Dev',
     [string]$Publisher = 'CN=SnapEightDev',
     [string]$PublisherDisplayName = 'SnapEight',
-    [string]$Version = '0.1.0.0',
+    [string]$Version,
     [string]$OutDir,
-    [switch]$SelfSign
+    [switch]$SelfSign,
+    [switch]$Register
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+
+# La versione è quella del progetto; il Store vuole quattro numeri con l'ultimo a 0 (0.1.9 -> 0.1.9.0)
+if (-not $Version) {
+    $csproj = Get-Content (Join-Path $root 'src\SnapEight\SnapEight.csproj') -Raw
+    if ($csproj -notmatch '<Version>(\d+\.\d+\.\d+)</Version>') { throw 'Versione non trovata in SnapEight.csproj' }
+    $Version = $Matches[1] + '.0'
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+\.0$') { throw "Versione non valida per il Store (serve a.b.c.0): $Version" }
 if (-not $OutDir) { $OutDir = Join-Path $root 'artifacts\msix' }
 $kit = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe' | Sort-Object FullName | Select-Object -Last 1
 if (-not $kit) { throw 'makeappx.exe non trovato: installa il Windows SDK (winget install Microsoft.WindowsSDK.10.0.26100).' }
@@ -55,6 +67,13 @@ if ($SelfSign) {
     & $signtool sign /fd SHA256 /a /f $pfx /p prova $msix
     if ($LASTEXITCODE -ne 0) { throw 'signtool fallito' }
     Write-Host "Firmato con certificato di prova. Per installarlo importa prova.cer in 'Persone attendibili' (amministratore)."
+}
+
+if ($Register) {
+    # Prova senza certificato: registra la cartella "stage" così com'è. Serve la Modalità sviluppatore di Windows
+    # (Impostazioni -> Sistema -> Per sviluppatori). Per toglierla: Get-AppxPackage $IdentityName | Remove-AppxPackage
+    Add-AppxPackage -Register (Join-Path $stage 'AppxManifest.xml')
+    Write-Host "Pacchetto di prova registrato: avvialo dal menu Start (SnapEight)."
 }
 
 Write-Host "Pacchetto: $msix"

@@ -112,6 +112,7 @@ internal sealed class AppController : ApplicationContext
     /// </summary>
     internal async Task<string?> InstallUpdateAsync(UpdateChecker.UpdateInfo update, bool balloons = true)
     {
+        if (AppChannel.IsStore) return L.T("about.storeUpdates");
         string error;
         try
         {
@@ -170,10 +171,18 @@ internal sealed class AppController : ApplicationContext
 
         Settings.AskedPrintScreenKey = true;
         Settings.Save();
-        var answer = MessageBox.Show(L.T("printScreen.question"), "SnapEight", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        var answer = MessageBox.Show(L.T(AppChannel.IsStore ? "printScreen.questionStore" : "printScreen.question"), "SnapEight",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (answer != DialogResult.Yes) return;
         try
         {
+            // Nel pacchetto dello Store le scritture nel registro restano private dell'app e Windows non le vedrebbe:
+            // l'opzione la spegne l'utente, nella pagina delle Impostazioni che si apre qui
+            if (AppChannel.IsStore)
+            {
+                Destinations.OpenWindowsSettings(Destinations.KeyboardSettingsPage);
+                return;
+            }
             Autostart.ReleasePrintScreenFromSnippingTool();
             MessageBox.Show(L.T("printScreen.done"), "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }

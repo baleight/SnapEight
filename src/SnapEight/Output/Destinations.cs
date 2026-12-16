@@ -188,6 +188,16 @@ internal static class Destinations
         Process.Start(new ProcessStartInfo(Explorer, $"/select,\"{Path.GetFullPath(path)}\"") { UseShellExecute = false });
     }
 
+    /// <summary>Impostazioni di Windows → Accessibilità → Tastiera (dove si toglie il tasto Stamp allo Strumento di cattura).</summary>
+    public const string KeyboardSettingsPage = "easeofaccess-keyboard";
+
+    /// <summary>Apre una pagina delle Impostazioni di Windows; il nome può contenere solo lettere e trattini.</summary>
+    public static void OpenWindowsSettings(string page)
+    {
+        if (page.Length == 0 || !page.All(c => char.IsAsciiLetter(c) || c == '-')) throw new ArgumentException("Pagina delle impostazioni non valida", nameof(page));
+        Process.Start(new ProcessStartInfo(Explorer, "ms-settings:" + page) { UseShellExecute = false });
+    }
+
     /// <summary>
     /// Apre una cartella in Esplora file. Solo cartelle esistenti e senza "aprire" il percorso con la shell: un percorso
     /// delle impostazioni che puntasse a un programma non viene mai eseguito.

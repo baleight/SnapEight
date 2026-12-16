@@ -110,6 +110,8 @@ internal static class UpdateChecker
     /// </summary>
     public static async Task DownloadAndStartAsync(UpdateInfo update)
     {
+        // Nel pacchetto del Microsoft Store aggiorna lo Store: l'installer creerebbe una seconda copia del programma
+        if (AppChannel.IsStore) throw new InvalidOperationException("Aggiornamento dall'installer richiesto dentro il pacchetto dello Store");
         CleanOldDownloads();
         string folder = Path.Combine(UpdatesFolder, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -165,7 +167,7 @@ internal static class UpdateChecker
     }
 
     public static bool IsDue(AppSettings settings) =>
-        settings.CheckForUpdates &&
+        !AppChannel.IsStore && settings.CheckForUpdates &&
         (!DateTime.TryParse(settings.LastUpdateCheck, null, System.Globalization.DateTimeStyles.RoundtripKind, out var last) ||
          DateTime.UtcNow - last >= TimeSpan.FromDays(1));
 }

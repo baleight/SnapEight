@@ -1,5 +1,4 @@
 using Microsoft.Win32;
-using SnapEight.Native;
 using Windows.ApplicationModel;
 
 namespace SnapEight.App;
@@ -19,13 +18,12 @@ internal static class Autostart
     {
         get
         {
-            if (Kernel32.IsPackaged()) return IsPackagedTaskEnabled();
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-            return key?.GetValue(ValueName) is string;
+            if (AppChannel.IsStore) return IsPackagedTaskEnabled();
+            return RunKeyPresent;
         }
         set
         {
-            if (Kernel32.IsPackaged())
+            if (AppChannel.IsStore)
             {
                 SetPackagedTask(value);
                 return;
@@ -34,6 +32,16 @@ internal static class Autostart
             key.DeleteValue("ScreenShootEight", false); // voce del vecchio nome del programma
             if (value) key.SetValue(ValueName, $"\"{Environment.ProcessPath}\" --autostart");
             else key.DeleteValue(ValueName, false);
+        }
+    }
+
+    /// <summary>La voce Run della versione installata con l'installer (letta anche dal pacchetto, per <see cref="StoreMigration"/>).</summary>
+    internal static bool RunKeyPresent
+    {
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue(ValueName) is string;
         }
     }
 

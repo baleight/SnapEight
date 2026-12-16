@@ -33,6 +33,10 @@
   "hotkey.failed": "Queste combinazioni di tasti sono già usate da un altro programma: {0}",
   "printScreen.question": "In Windows 11 il tasto Stamp apre lo Strumento di cattura.\n\nVuoi assegnarlo a SnapEight? Viene disattivata l'opzione di Windows «Usa il tasto Stamp per aprire la cattura dello schermo».",
   "printScreen.done": "Fatto. Se il tasto Stamp apre ancora lo Strumento di cattura, esci da Windows e rientra.",
+  "printScreen.questionStore": "In Windows 11 il tasto Stamp apre lo Strumento di cattura.\n\nVuoi assegnarlo a SnapEight? Si aprono le Impostazioni di Windows (Accessibilità → Tastiera): disattiva lì «Usa il tasto Stamp per aprire la cattura dello schermo».",
+  "store.migrateQuestion": "La versione di SnapEight scaricata da GitHub è ancora installata, accanto a questa del Microsoft Store.\n\nVuoi disinstallarla? Impostazioni e catture restano al loro posto.",
+  "store.migrateFailed": "La versione di GitHub non è stata disinstallata. Puoi toglierla da Impostazioni → App → App installate.",
+  "about.storeUpdates": "Gli aggiornamenti arrivano dal Microsoft Store.",
   "about.text": "SnapEight {0}\nCattura schermo, annotazioni e OCR per Windows.",
   "error.unhandled": "Si è verificato un errore:\n{0}\n\nI dettagli sono nel file di log:\n{1}",
 

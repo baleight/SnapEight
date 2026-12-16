@@ -20,7 +20,9 @@
   </Dependencies>
 
   <Resources>
+    <!-- La prima è la lingua predefinita; l'interfaccia ha anche l'inglese (Localization\en.json) -->
     <Resource Language="it-IT" />
+    <Resource Language="en-US" />
   </Resources>
 
   <Applications>

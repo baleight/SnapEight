@@ -373,6 +373,12 @@ internal sealed class SettingsPanel : UserControl
         AddRow("about.author", new Label { Text = "baleight", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) });
         AddRow("about.email", Link(AuthorEmail, "mailto:" + AuthorEmail));
         AddRow("about.github", Link("github.com/baleight/SnapEight", GitHubUrl));
+        // Pacchetto del Microsoft Store: aggiorna lo Store, niente controllo né download dell'installer
+        if (AppChannel.IsStore)
+        {
+            AddRow("about.releases", new Label { Text = L.T("about.storeUpdates"), AutoSize = true, MaximumSize = new Size(320, 0), Anchor = AnchorStyles.Left, Margin = new Padding(3, 7, 3, 7) });
+            return;
+        }
         AddRow("about.releases", Link(L.T("about.releasesLink"), GitHubUrl + "/releases"));
 
         var status = new Label { AutoSize = true, MaximumSize = new Size(320, 0), Margin = new Padding(3, 6, 3, 3) };

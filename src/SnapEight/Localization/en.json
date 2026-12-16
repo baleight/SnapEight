@@ -33,6 +33,10 @@
   "hotkey.failed": "These key combinations are already used by another program: {0}",
   "printScreen.question": "In Windows 11 the Print Screen key opens the Snipping Tool.\n\nAssign it to SnapEight? This turns off the Windows option \"Use the Print screen key to open screen capture\".",
   "printScreen.done": "Done. If Print Screen still opens the Snipping Tool, sign out of Windows and back in.",
+  "printScreen.questionStore": "In Windows 11 the Print Screen key opens the Snipping Tool.\n\nAssign it to SnapEight? Windows Settings will open (Accessibility → Keyboard): turn off \"Use the Print screen key to open screen capture\" there.",
+  "store.migrateQuestion": "The SnapEight version downloaded from GitHub is still installed, next to this one from the Microsoft Store.\n\nUninstall it? Your settings and captures stay where they are.",
+  "store.migrateFailed": "The GitHub version was not uninstalled. You can remove it from Settings → Apps → Installed apps.",
+  "about.storeUpdates": "Updates come from the Microsoft Store.",
   "about.text": "SnapEight {0}\nScreen capture, annotations and OCR for Windows.",
   "error.unhandled": "An error occurred:\n{0}\n\nDetails are in the log file:\n{1}",
 

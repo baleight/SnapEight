@@ -74,6 +74,8 @@ internal sealed class AppSettings
     /// <summary>Controlla all'avvio (al massimo una volta al giorno) se c'è una versione nuova.</summary>
     public bool CheckForUpdates { get; set; } = true;
     public string LastUpdateCheck { get; set; } = "";
+    /// <summary>Il pacchetto dello Store ha già chiesto se disinstallare la versione di GitHub (<c>StoreMigration</c>).</summary>
+    public bool StoreMigrationAsked { get; set; }
 
     /// <summary>Versione dei valori predefiniti già applicati: serve a migrare una volta sola le configurazioni vecchie.</summary>
     public int DefaultsVersion { get; set; }
@@ -152,13 +154,15 @@ internal sealed class AppSettings
     public static AppSettings Load()
     {
         string portablePath = Path.Combine(AppContext.BaseDirectory, "settings.json");
-        bool portable = File.Exists(portablePath);
+        // Nel pacchetto dello Store la cartella dell'exe è di sola lettura: niente modalità portable
+        bool portable = !AppChannel.IsStore && File.Exists(portablePath);
         string path = portable
             ? portablePath
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SnapEight", "settings.json");
         if (!portable) MigrateOldDataFolder(Path.GetDirectoryName(path)!);
         var settings = LoadFrom(path, portable);
-        if (!portable) settings.ApplySetupChoice();
+        // Lo Store non ha la pagina dell'installer: lì la pulizia automatica la chiede AutoDeleteForm all'avvio
+        if (!portable && !AppChannel.IsStore) settings.ApplySetupChoice();
         return settings;
     }
 

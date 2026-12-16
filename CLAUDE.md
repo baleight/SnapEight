@@ -53,6 +53,12 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   fabbriche create alla prima emoji, bitmap in cache per dimensione), immagini dell'utente nella cartella `Stamps` accanto a `settings.json`.
 - **Modalità portable:** se accanto all'exe c'è `settings.json`, si usa quello invece di `%APPDATA%\SnapEight`.
   Utile per le prove: con le hotkey vuote, `AskedPrintScreenKey: true` e `AutoDeleteAsked: true` il programma non tocca il sistema e non fa domande.
+- **Microsoft Store (MSIX):** stesso exe dell'installer; `AppChannel.IsStore` (`Kernel32.IsPackaged`) decide il comportamento. Nel pacchetto: niente
+  `UpdateChecker` (aggiorna lo Store; in Informazioni solo una riga), avvio con Windows con `StartupTask`, niente modalità portable né `ApplySetupChoice`,
+  e per il tasto Stamp si apre la pagina delle Impostazioni di Windows (`Destinations.OpenWindowsSettings`) perché le scritture nel registro del
+  pacchetto sono private e Windows non le vede. `StoreMigration` (in `Program.Main`, prima dell'istanza singola) propone una volta sola
+  (`StoreMigrationAsked`) di disinstallare la versione di GitHub: avvia solo un `unins###.exe` dentro la `InstallLocation` registrata da Inno Setup.
+  Pacchetto: `installer/msix/Build-Msix.ps1`.
 - **Prove da riga di comando:** `--region`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Si apre da solo dopo ogni cattura salvata nella cartella, con la cattura
@@ -92,6 +98,9 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Rilascio:** `dotnet publish` → ISCC → `dotnet run --project tools/SignRelease -- sign <installer>` → `gh release create vX.Y.Z <installer> <installer>.sig`.
   La chiave privata è in `%USERPROFILE%\.snapeight\release-signing-key.pem` (mai nel repository: `*.pem` è in `.gitignore`); se si perde, serve una
   chiave nuova (`keygen`), la nuova pubblica in `PublicKey` e un'installazione a mano della versione che la contiene.
+  Poi il Microsoft Store: `installer\msix\Build-Msix.ps1` con l'identità di Partner Center (versione dal csproj, pacchetto non firmato: lo firma
+  Microsoft) e caricamento a mano; testi della scheda, motivazione di `runFullTrust` e note per la certificazione sono in `installer/msix/STORE.md`,
+  l'informativa in `PRIVACY.md` (va aggiornata se il programma inizia a usare la rete in altri modi).
 - **Sicurezza (non togliere):** DLL di sistema solo da System32 (`DefaultDllImportSearchPaths` in `Program.cs`); cartelle aperte con
   `Destinations.OpenFolder` (`%WINDIR%\explorer.exe`, mai `ShellExecute` su percorsi delle impostazioni); pipe dell'istanza singola solo per
   l'utente corrente e mai dalla rete (`SingleInstance.CreateSecurity`), messaggi ≤ 64 KB e 32 argomenti; `--file` apre solo immagini esistenti;

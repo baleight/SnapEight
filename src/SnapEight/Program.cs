@@ -23,17 +23,31 @@ internal static class Program
             if (!args[i].StartsWith("--") && File.Exists(args[i])) args[i] = Path.GetFullPath(args[i]);
         }
 
+        AppSettings? loaded = null;
+
+        // Pacchetto dello Store con la versione di GitHub ancora installata: la domanda va fatta prima dell'istanza singola,
+        // perché di solito quella versione è già attiva (parte con Windows) e questa le passerebbe solo gli argomenti
+        if (AppChannel.IsStore && !args.Contains("--exit") && StoreMigration.FindUninstaller() is { } uninstaller)
+            StoreMigration.Offer(PrepareUi(), uninstaller);
+
         using var instance = SingleInstance.Acquire(args);
         if (instance is null) return;
 
-        ApplicationConfiguration.Initialize();
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) => ReportCrash(e.Exception);
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("Eccezione non gestita", e.ExceptionObject as Exception);
+        var settings = PrepareUi();
 
-        var settings = AppSettings.Load();
-        L.Load(settings.Language);
-        Theme.Apply(settings.Theme);
+        // Interfaccia, impostazioni, lingua e tema: una volta sola, anche se servono già per la domanda qui sopra
+        AppSettings PrepareUi()
+        {
+            if (loaded is not null) return loaded;
+            ApplicationConfiguration.Initialize();
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, e) => ReportCrash(e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("Eccezione non gestita", e.ExceptionObject as Exception);
+            loaded = AppSettings.Load();
+            L.Load(loaded.Language);
+            Theme.Apply(loaded.Theme);
+            return loaded;
+        }
 
         using var app = new AppController(settings, args);
         instance.Listen(SynchronizationContext.Current!, app.HandleArgs);
