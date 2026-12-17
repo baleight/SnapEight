@@ -11,7 +11,7 @@ namespace SnapEight.Editor;
 /// </summary>
 internal sealed class Surface : Control
 {
-    private enum Drag { None, Move, Handle, Create, Band, Crop, CropHandle, CropMove, Text }
+    private enum Drag { None, Move, Handle, Create, Band, Crop, CropHandle, CropMove, Cut, CutEdge, CutMove, Text }
 
     private const float HandleSize = 7f;
     private static readonly List<Drawable> ClipboardItems = [];
@@ -28,6 +28,10 @@ internal sealed class Surface : Control
     private int _handle;
     private int _cropHandle;
     private Rectangle _cropStart;
+    private int _cutEdge;
+    private Rectangle _cutStart;
+    /// <summary>Il rettangolo disegnato per il ritaglio inverso: la striscia ne prende le righe, o le colonne se verticale.</summary>
+    private Rectangle? _cutRect;
     private Drawable? _handleStart;
     private EditorState? _before;
     private bool _dragChanged;
@@ -72,6 +76,23 @@ internal sealed class Surface : Control
     internal IReadOnlyList<Drawable>? Pending => PendingVisible ? _pending : null;
     private List<Drawable>? _pending;
     public Rectangle? CropArea { get; private set; }
+    /// <summary>Ritaglio inverso: vero se la striscia è una colonna (sinistra e destra si uniscono).</summary>
+    public bool CutVertical { get; private set; }
+
+    /// <summary>La striscia da togliere col ritaglio inverso, a tutta larghezza (o tutta altezza), o null.</summary>
+    public Rectangle? CutArea
+    {
+        get
+        {
+            if (_cutRect is not { } r) return null;
+            var area = CutVertical ? new Rectangle(r.X, 0, r.Width, Image.Height) : new Rectangle(0, r.Y, Image.Width, r.Height);
+            area.Intersect(FullImage);
+            return area.Width > 0 && area.Height > 0 ? area : null;
+        }
+    }
+
+    /// <summary>La striscia c'è e lascia almeno un pixel di immagine.</summary>
+    public bool CanApplyCutOut => CutArea is { } a && (CutVertical ? a.Width < Image.Width : a.Height < Image.Height);
     /// <summary>Il timbro che lo strumento Timbro mette a ogni clic.</summary>
     public StampRef? CurrentStamp { get; set; }
     /// <summary>Fattore della dimensione iniziale dei timbri (1 = 100%).</summary>
@@ -142,7 +163,7 @@ internal sealed class Surface : Control
             EndPolyline();
             HideText();
             _tool = value;
-            CropArea = value == ToolKind.Crop ? FullImage : null;
+            ResetToolAreas();
             Cursor = value == ToolKind.Select ? Cursors.Default : Cursors.Cross;
             Invalidate();
             OnStateChanged();
@@ -163,6 +184,42 @@ internal sealed class Surface : Control
     }
 
     private Rectangle FullImage => new(Point.Empty, Image.Size);
+
+    /// <summary>Cornice di ritaglio a tutta immagine (se lo strumento è Ritaglia) e nessuna striscia di ritaglio inverso.</summary>
+    private void ResetToolAreas()
+    {
+        CropArea = Tool == ToolKind.Crop ? FullImage : null;
+        _cutRect = null;
+    }
+
+    private int CutAxisSize => CutVertical ? Image.Width : Image.Height;
+
+    /// <summary>Il rettangolo con l'intervallo [start, end) sull'asse della striscia.</summary>
+    private Rectangle WithCutRange(Rectangle r, int start, int end) => CutVertical
+        ? Rectangle.FromLTRB(start, r.Top, end, r.Bottom)
+        : Rectangle.FromLTRB(r.Left, start, r.Right, end);
+
+    /// <summary>Maniglia i (0 inizio, 1 fine) della striscia, in pixel del controllo: al centro del bordo.</summary>
+    private RectangleF CutHandleRect(Rectangle a, int i)
+    {
+        var p = CutVertical
+            ? new PointF((i == 0 ? a.Left : a.Right) * _zoom, Height / 2f)
+            : new PointF(Width / 2f, (i == 0 ? a.Top : a.Bottom) * _zoom);
+        float x = Math.Clamp(p.X - HandleSize / 2, 0, Math.Max(0, Width - HandleSize));
+        float y = Math.Clamp(p.Y - HandleSize / 2, 0, Math.Max(0, Height - HandleSize));
+        return new RectangleF(x, y, HandleSize, HandleSize);
+    }
+
+    /// <summary>Il bordo della striscia sotto il puntatore (0 inizio, 1 fine) o -1: si prende in tutta la sua lunghezza.</summary>
+    private int CutEdgeAt(Point client)
+    {
+        if (CutArea is not { } a) return -1;
+        float v = CutVertical ? client.X : client.Y;
+        float s = (CutVertical ? a.Left : a.Top) * _zoom, e = (CutVertical ? a.Right : a.Bottom) * _zoom;
+        float ds = Math.Abs(v - s), de = Math.Abs(v - e);
+        if (Math.Min(ds, de) > HandleSize) return -1;
+        return de <= ds ? 1 : 0;
+    }
 
     /// <summary>Posizione (in pixel del controllo) della maniglia i della cornice di ritaglio: 0 NO, 1 N, 2 NE, 3 E, 4 SE, 5 S, 6 SO, 7 O.</summary>
     private PointF CropHandlePoint(Rectangle a, int i)
@@ -221,7 +278,7 @@ internal sealed class Surface : Control
         if (grown is { } offset)
         {
             HideText();
-            CropArea = Tool == ToolKind.Crop ? FullImage : null;
+            ResetToolAreas();
             UpdateSize();
             CanvasGrown?.Invoke(this, offset);
         }
@@ -259,7 +316,7 @@ internal sealed class Surface : Control
             HideText();
             UpdateSize();
         }
-        CropArea = Tool == ToolKind.Crop ? FullImage : null;
+        ResetToolAreas();
         Modified = true;
         Invalidate();
         OnStateChanged();
@@ -592,7 +649,7 @@ internal sealed class Surface : Control
     /// <summary>Invio: disegna l'oggetto dello strumento corrente a 160×80 al centro della vista.</summary>
     public void CreateDefault()
     {
-        if (Tool is ToolKind.Select or ToolKind.Crop or ToolKind.Freehand or ToolKind.Polyline) return;
+        if (Tool is ToolKind.Select or ToolKind.Crop or ToolKind.CutOut or ToolKind.Freehand or ToolKind.Polyline) return;
         var center = VisibleCenter();
         var before = Snapshot();
         if (Tool == ToolKind.Stamp)
@@ -622,7 +679,7 @@ internal sealed class Surface : Control
             _imageVersion++;
         });
         HideText();
-        CropArea = Tool == ToolKind.Crop ? FullImage : null;
+        ResetToolAreas();
         UpdateSize();
         OnStateChanged();
     }
@@ -637,6 +694,43 @@ internal sealed class Surface : Control
     public void CancelCrop()
     {
         CropArea = null;
+        Tool = ToolKind.Select;
+    }
+
+    /// <summary>Imposta la striscia del ritaglio inverso dal rettangolo disegnato (coordinate dell'immagine).</summary>
+    public void SetCutOut(Rectangle drawn, bool vertical)
+    {
+        drawn.Intersect(FullImage);
+        _cutRect = drawn;
+        CutVertical = vertical;
+        Invalidate();
+        OnStateChanged();
+    }
+
+    /// <summary>Tab: la striscia passa da orizzontale a verticale (o il contrario) usando lo stesso rettangolo disegnato.</summary>
+    public void ToggleCutDirection()
+    {
+        CutVertical = !CutVertical;
+        Invalidate();
+        OnStateChanged();
+    }
+
+    /// <summary>Toglie la striscia e unisce le due parti; gli oggetti tutti dentro la striscia spariscono, gli altri seguono la giunzione.</summary>
+    public void ApplyCutOut()
+    {
+        if (!CanApplyCutOut) return;
+        var area = CutArea!.Value;
+        bool vertical = CutVertical;
+        int start = vertical ? area.X : area.Y, length = vertical ? area.Width : area.Height;
+        ReplaceImage(ImageOps.CutOut(Image, start, length, vertical),
+            p => ImageOps.CutOutPoint(p, start, length, vertical),
+            item => !ImageOps.InsideCut(item.Bounds, start, length, vertical));
+        Tool = ToolKind.Select;
+    }
+
+    public void CancelCutOut()
+    {
+        _cutRect = null;
         Tool = ToolKind.Select;
     }
 
@@ -735,6 +829,34 @@ internal sealed class Surface : Control
             for (int i = 0; i < 8; i++)
             {
                 var h = CropHandleRect(crop, i);
+                g.FillRectangle(Brushes.White, h);
+                g.DrawRectangle(Pens.Black, h.X, h.Y, h.Width, h.Height);
+            }
+        }
+
+        if (Tool == ToolKind.CutOut && CutArea is { } cut)
+        {
+            // La striscia che sparirà: scura, con i due bordi tratteggiati e una maniglia al centro di ciascuno
+            var area = Rectangle.Round(new RectangleF(cut.X * _zoom, cut.Y * _zoom, cut.Width * _zoom, cut.Height * _zoom));
+            using var dim = new SolidBrush(Color.FromArgb(150, 0, 0, 0));
+            g.FillRectangle(dim, area);
+            using var pen = new Pen(Color.White) { DashStyle = DashStyle.Dash };
+            Point a1, a2, b1, b2;
+            if (CutVertical)
+            {
+                a1 = new Point(area.Left, area.Top); a2 = new Point(area.Left, area.Bottom);
+                b1 = new Point(area.Right - 1, area.Top); b2 = new Point(area.Right - 1, area.Bottom);
+            }
+            else
+            {
+                a1 = new Point(area.Left, area.Top); a2 = new Point(area.Right, area.Top);
+                b1 = new Point(area.Left, area.Bottom - 1); b2 = new Point(area.Right, area.Bottom - 1);
+            }
+            g.DrawLine(Pens.Black, a1, a2); g.DrawLine(pen, a1, a2);
+            g.DrawLine(Pens.Black, b1, b2); g.DrawLine(pen, b1, b2);
+            for (int i = 0; i < 2; i++)
+            {
+                var h = CutHandleRect(cut, i);
                 g.FillRectangle(Brushes.White, h);
                 g.DrawRectangle(Pens.Black, h.X, h.Y, h.Width, h.Height);
             }
@@ -854,7 +976,7 @@ internal sealed class Surface : Control
         _dragChanged = false;
         _before = Snapshot();
 
-        if (Tool != ToolKind.Crop)
+        if (Tool is not (ToolKind.Crop or ToolKind.CutOut))
         {
             _handle = HandleAt(e.Location);
             if (_handle >= 0)
@@ -908,6 +1030,28 @@ internal sealed class Surface : Control
             CropArea = null;
             _drag = Drag.Crop;
             Invalidate();
+            return;
+        }
+
+        if (Tool == ToolKind.CutOut)
+        {
+            _cutEdge = CutEdgeAt(e.Location);
+            if (_cutEdge >= 0)
+            {
+                _cutStart = _cutRect!.Value;
+                _drag = Drag.CutEdge;
+                return;
+            }
+            if (CutArea is { } strip && strip.Contains(Point.Round(p)))
+            {
+                _cutStart = _cutRect!.Value;
+                _drag = Drag.CutMove;
+                return;
+            }
+            _cutRect = null;
+            _drag = Drag.Cut;
+            Invalidate();
+            OnStateChanged();
             return;
         }
 
@@ -1110,6 +1254,30 @@ internal sealed class Surface : Control
                     Math.Clamp(_cropStart.Y + my, 0, Image.Height - _cropStart.Height),
                     _cropStart.Width, _cropStart.Height);
                 break;
+            case Drag.Cut:
+                // Il gesto decide: più largo che alto = fascia orizzontale, più alto che largo = colonna
+                var drawn = Rectangle.Round(Geometry.FromCorners(_dragStart, p));
+                drawn.Intersect(FullImage);
+                _cutRect = drawn;
+                CutVertical = drawn.Height > drawn.Width;
+                break;
+            case Drag.CutEdge:
+            {
+                int v = Math.Clamp((int)Math.Round(CutVertical ? p.X : p.Y), 0, CutAxisSize);
+                int s = CutVertical ? _cutStart.Left : _cutStart.Top, en = CutVertical ? _cutStart.Right : _cutStart.Bottom;
+                if (_cutEdge == 0) s = v; else en = v;
+                int lo = Math.Min(s, en), hi = Math.Max(Math.Max(s, en), Math.Min(s, en) + 1);
+                _cutRect = WithCutRange(_cutStart, lo, Math.Min(hi, CutAxisSize));
+                break;
+            }
+            case Drag.CutMove:
+            {
+                int delta = (int)Math.Round(CutVertical ? p.X - _dragStart.X : p.Y - _dragStart.Y);
+                int s = CutVertical ? _cutStart.Left : _cutStart.Top, len = CutVertical ? _cutStart.Width : _cutStart.Height;
+                s = Math.Clamp(s + delta, 0, CutAxisSize - len);
+                _cutRect = WithCutRange(_cutStart, s, s + len);
+                break;
+            }
         }
         _dragLast = p;
         Invalidate();
@@ -1156,6 +1324,16 @@ internal sealed class Surface : Control
                 Invalidate();
                 OnStateChanged();
                 break;
+            case Drag.Cut:
+                // Un clic o una striscia di 1 px non bastano
+                if (CutArea is { } strip && (CutVertical ? strip.Width : strip.Height) < 2) _cutRect = null;
+                Invalidate();
+                OnStateChanged();
+                break;
+            case Drag.CutEdge or Drag.CutMove:
+                Invalidate();
+                OnStateChanged();
+                break;
         }
     }
 
@@ -1194,6 +1372,12 @@ internal sealed class Surface : Control
             Cursor = ch >= 0
                 ? (ch is 0 or 4 ? Cursors.SizeNWSE : ch is 2 or 6 ? Cursors.SizeNESW : ch is 1 or 5 ? Cursors.SizeNS : Cursors.SizeWE)
                 : CropArea is { } ca && ca.Contains(Point.Round(p)) ? Cursors.SizeAll : Cursors.Cross;
+            return;
+        }
+        if (Tool == ToolKind.CutOut)
+        {
+            Cursor = CutEdgeAt(client) >= 0 ? (CutVertical ? Cursors.SizeWE : Cursors.SizeNS)
+                : CutArea is { } strip && strip.Contains(Point.Round(p)) ? Cursors.SizeAll : Cursors.Cross;
             return;
         }
         int handle = HandleAt(client);

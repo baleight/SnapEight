@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace SnapEight.Editor;
 
-internal enum ToolKind { Select, Rect, Ellipse, Line, Arrow, Freehand, Text, Bubble, Step, Highlight, Obfuscate, Crop, Image, Polyline, Magnifier, Brace, Stamp }
+internal enum ToolKind { Select, Rect, Ellipse, Line, Arrow, Freehand, Text, Bubble, Step, Highlight, Obfuscate, Crop, Image, Polyline, Magnifier, Brace, Stamp, CutOut }
 
 internal enum ArrowHeads { None, End, Start, Both }
 
@@ -100,7 +100,7 @@ internal sealed class Style
         Green = Color.FromArgb(120, 190, 50), Blue = Color.FromArgb(0, 160, 225), Dark = Color.FromArgb(190, 30, 30, 30);
 
     /// <summary>Gli strumenti che hanno un pannello di stili rapidi.</summary>
-    public static bool HasPresets(ToolKind tool) => tool is not (ToolKind.Select or ToolKind.Crop or ToolKind.Image or ToolKind.Stamp);
+    public static bool HasPresets(ToolKind tool) => tool is not (ToolKind.Select or ToolKind.Crop or ToolKind.CutOut or ToolKind.Image or ToolKind.Stamp);
 
     /// <summary>Gli stili rapidi proposti la prima volta (e da "Ripristina predefiniti").</summary>
     public static List<Style> DefaultPresets(ToolKind tool)

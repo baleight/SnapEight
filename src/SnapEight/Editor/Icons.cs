@@ -11,6 +11,9 @@ internal static class Icons
     /// <summary>Salva ed esci (dischetto con la freccia verso il basso).</summary>
     public const string SaveExit = "\uE78C";
 
+    /// <summary>Forbici: ritaglia inverso.</summary>
+    public const string Cut = "\uE8C6";
+
     public const string Accept = "", Cancel = "", Save = "", SaveAs = "", Copy = "",
         Undo = "", Redo = "", Crop = "", Rotate = "", Resize = "";
 

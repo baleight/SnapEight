@@ -70,6 +70,8 @@ internal sealed class EditorForm : Form
         StartPosition = FormStartPosition.Manual;
 
         Theme.StyleWindow(this);
+        // Su un monitor con un'altra scala la finestra resta com'è: icone e immagine sono in pixel
+        WindowDpi.KeepSizeOnDpiChange(this);
         _surface = new Surface(image);
         if (items is not null) _surface.LoadItems(items, stepStart);
         foreach (var (tool, values) in app.Settings.ToolDefaults)
@@ -141,8 +143,11 @@ internal sealed class EditorForm : Form
         _top.Items.Add(new ToolStripSeparator());
         var crop = AddButton(_top, "editor.crop", Icons.Glyph(Icons.Crop, _iconSize, _ink), () => _surface.Tool = ToolKind.Crop, "C");
         _toolButtons[ToolKind.Crop] = crop;
-        _cropAccept = AddButton(_top, "editor.cropApply", Icons.Glyph(Icons.Accept, _iconSize, accent), _surface.ApplyCrop, "Invio");
-        _cropCancel = AddButton(_top, "editor.cropCancel", Icons.Glyph(Icons.Cancel, _iconSize, p.Accent), _surface.CancelCrop, "Esc");
+        var cutOut = AddButton(_top, "editor.cutOut", Icons.Glyph(Icons.Cut, _iconSize, _ink), () => _surface.Tool = ToolKind.CutOut, "X");
+        _toolButtons[ToolKind.CutOut] = cutOut;
+        cutOut.ToolTipText = L.T("editor.cutOutTip");
+        _cropAccept = AddButton(_top, "editor.cropApply", Icons.Glyph(Icons.Accept, _iconSize, accent), ApplyImageTool, "Invio");
+        _cropCancel = AddButton(_top, "editor.cropCancel", Icons.Glyph(Icons.Cancel, _iconSize, p.Accent), CancelImageTool, "Esc");
         AddButton(_top, "editor.resize", Icons.Glyph(Icons.Resize, _iconSize, _ink), ResizeImage, "Z");
         AddButton(_top, "editor.rotateLeft", Icons.Glyph(Icons.Rotate, _iconSize, _ink, mirror: true), () => _surface.RotateImage(false), "Ctrl+,");
         AddButton(_top, "editor.rotateRight", Icons.Glyph(Icons.Rotate, _iconSize, _ink), () => _surface.RotateImage(true), "Ctrl+.");
@@ -432,14 +437,15 @@ internal sealed class EditorForm : Form
                 if (button.Checked == active) continue;
                 button.Checked = active;
                 button.Image?.Dispose();
-                button.Image = tool == ToolKind.Crop
-                    ? Icons.Glyph(Icons.Crop, _iconSize, active ? Theme.Current.AccentText : _ink)
+                button.Image = tool is ToolKind.Crop or ToolKind.CutOut
+                    ? Icons.Glyph(tool == ToolKind.Crop ? Icons.Crop : Icons.Cut, _iconSize, active ? Theme.Current.AccentText : _ink)
                     : ToolIcon(tool, _stepIconLabel.Length > 0 ? _stepIconLabel : "1", active);
             }
             _undo.Enabled = _surface.CanUndo;
             _redo.Enabled = _surface.CanRedo;
-            _cropAccept.Visible = _cropCancel.Visible = _surface.Tool == ToolKind.Crop;
-            _cropAccept.Enabled = _surface.CropArea is not null;
+            _cropAccept.Visible = _cropCancel.Visible = _surface.Tool is ToolKind.Crop or ToolKind.CutOut;
+            _cropAccept.Enabled = _surface.Tool == ToolKind.CutOut ? _surface.CanApplyCutOut : _surface.CropArea is not null;
+            _cropCancel.ToolTipText = L.T(_surface.Tool == ToolKind.CutOut ? "editor.cutOutCancel" : "editor.cropCancel") + " (Esc)";
 
             string next = StepDrawable.Label(_surface.NextStepNumber, _surface.ToolStyles[ToolKind.Step].StepFormat);
             if (next != _stepIconLabel)
@@ -968,7 +974,10 @@ internal sealed class EditorForm : Form
             case Keys.Control | Keys.D: _surface.Duplicate(); return true;
             case Keys.Control | Keys.A: _surface.SelectAll(); return true;
             case Keys.Delete: _surface.DeleteSelection(); return true;
-            case Keys.Tab: _surface.SelectNext(); return true;
+            case Keys.Tab:
+                if (_surface.Tool == ToolKind.CutOut) _surface.ToggleCutDirection();
+                else _surface.SelectNext();
+                return true;
             case Keys.Home: _surface.Reorder(int.MaxValue); return true;
             case Keys.End: _surface.Reorder(int.MinValue); return true;
             case Keys.PageUp: _surface.Reorder(1); return true;
@@ -983,16 +992,17 @@ internal sealed class EditorForm : Form
             case Keys.Control | Keys.Down: _surface.NudgeSize(0, step); return true;
             case Keys.Enter:
                 if (_surface.EndPolyline()) return true;
-                if (_surface.Tool == ToolKind.Crop) _surface.ApplyCrop();
+                if (_surface.Tool is ToolKind.Crop or ToolKind.CutOut) ApplyImageTool();
                 else _surface.CreateDefault();
                 return true;
             case Keys.Escape:
                 if (_surface.EndPolyline()) return true;
-                if (_surface.Tool == ToolKind.Crop) _surface.CancelCrop();
+                if (_surface.Tool is ToolKind.Crop or ToolKind.CutOut) CancelImageTool();
                 else if (_surface.Tool != ToolKind.Select) _surface.Tool = ToolKind.Select;
                 else _surface.SelectItems([]);
                 return true;
             case Keys.C: _surface.Tool = ToolKind.Crop; return true;
+            case Keys.X: _surface.Tool = ToolKind.CutOut; return true;
             case Keys.Z: ResizeImage(); return true;
         }
 
@@ -1013,6 +1023,20 @@ internal sealed class EditorForm : Form
             }
         }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    /// <summary>✓ / Invio di Ritaglia e Ritaglia inverso.</summary>
+    private void ApplyImageTool()
+    {
+        if (_surface.Tool == ToolKind.CutOut) _surface.ApplyCutOut();
+        else _surface.ApplyCrop();
+    }
+
+    /// <summary>✗ / Esc di Ritaglia e Ritaglia inverso.</summary>
+    private void CancelImageTool()
+    {
+        if (_surface.Tool == ToolKind.CutOut) _surface.CancelCutOut();
+        else _surface.CancelCrop();
     }
 
     // ---- trascinamento di file e chiusura --------------------------------------------------

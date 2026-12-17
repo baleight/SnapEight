@@ -19,6 +19,49 @@ internal static class ImageOps
         return result;
     }
 
+    /// <summary>
+    /// Ritaglio inverso: toglie la striscia [start, start + length) (righe, o colonne se <paramref name="vertical"/>)
+    /// e accosta le due parti rimaste. La striscia deve stare dentro l'immagine e lasciarne almeno un pixel.
+    /// </summary>
+    public static Bitmap CutOut(Bitmap source, int start, int length, bool vertical)
+    {
+        int size = vertical ? source.Width : source.Height;
+        if (length < 1 || start < 0 || start + length > size || length >= size)
+            throw new ArgumentException("Striscia da togliere non valida", nameof(length));
+        var result = vertical
+            ? new Bitmap(source.Width - length, source.Height, PixelFormat.Format32bppArgb)
+            : new Bitmap(source.Width, source.Height - length, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        int end = start + length;
+        if (vertical)
+        {
+            if (start > 0) g.DrawImage(source, new Rectangle(0, 0, start, source.Height), new Rectangle(0, 0, start, source.Height), GraphicsUnit.Pixel);
+            if (end < size) g.DrawImage(source, new Rectangle(start, 0, size - end, source.Height), new Rectangle(end, 0, size - end, source.Height), GraphicsUnit.Pixel);
+        }
+        else
+        {
+            if (start > 0) g.DrawImage(source, new Rectangle(0, 0, source.Width, start), new Rectangle(0, 0, source.Width, start), GraphicsUnit.Pixel);
+            if (end < size) g.DrawImage(source, new Rectangle(0, start, source.Width, size - end), new Rectangle(0, end, source.Width, size - end), GraphicsUnit.Pixel);
+        }
+        return result;
+    }
+
+    /// <summary>Dove finisce un punto dopo il ritaglio inverso: prima resta, dentro la striscia va sulla giunzione, dopo arretra.</summary>
+    public static PointF CutOutPoint(PointF p, int start, int length, bool vertical)
+    {
+        float v = vertical ? p.X : p.Y;
+        float moved = v <= start ? v : v < start + length ? start : v - length;
+        return vertical ? new PointF(moved, p.Y) : new PointF(p.X, moved);
+    }
+
+    /// <summary>Vero se l'area sta tutta dentro la striscia tolta dal ritaglio inverso.</summary>
+    public static bool InsideCut(RectangleF area, int start, int length, bool vertical) => vertical
+        ? area.Left >= start && area.Right <= start + length
+        : area.Top >= start && area.Bottom <= start + length;
+
     public static Bitmap Resize(Bitmap source, int width, int height)
     {
         var result = new Bitmap(Math.Max(1, width), Math.Max(1, height), PixelFormat.Format32bppArgb);

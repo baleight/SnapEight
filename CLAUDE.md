@@ -45,6 +45,11 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Tela che si allarga:** `Surface.Commit` chiama `GrowCanvasToFit`: se un oggetto esce dalla tela (`Drawable.ContentBounds`: inserito, disegnato,
   incollato, spostato, ridimensionato; esclusi evidenziatore e offuscamento) la tela cresce con una zona trasparente e tutti gli oggetti si spostano; non si restringe mai. È lo stesso passo di cronologia;
   `CanvasGrown` fa compensare lo scroll a `EditorForm`.
+- **Monitor con scale diverse:** l'editor prepara icone e misure coi DPI dell'apertura e l'immagine è in pixel, quindi `WindowDpi.KeepSizeOnDpiChange`
+  annulla il ridimensionamento automatico di WinForms (`DpiChanged` con `Cancel`): spostata su un monitor al 150% la finestra resta identica.
+- **Ritaglia inverso** (`ToolKind.CutOut`, tasto X, accanto a Ritaglia): toglie una striscia e unisce le due parti (`ImageOps.CutOut`). Il gesto decide la direzione
+  (rettangolo più largo che alto = fascia orizzontale), Tab la inverte; gli oggetti tutti dentro la striscia spariscono, gli altri passano da `ImageOps.CutOutPoint`.
+  Usa `ReplaceImage` come Ritaglia: un solo passo di cronologia.
 - **Evidenziatore, offuscamento e lente** lavorano solo sull'immagine di sfondo, non sugli altri oggetti.
 - **Stili rapidi:** `Style.DefaultPresets` (di fabbrica) e `AppSettings.ToolPresets` (quelli dell'utente). Le anteprime di `PresetPanel`
   disegnano un oggetto campione col suo `Draw`: un nuovo stile o strumento compare corretto senza icone da preparare.
