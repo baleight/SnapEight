@@ -21,8 +21,6 @@ internal sealed class HistoryForm : Form
 
     private readonly AppController _app;
     private readonly PanelHeader _top;
-    private ToolStripButton? _ocrButton;
-    private bool _ocrRunning;
     private readonly ListView _list = new()
     {
         Dock = DockStyle.Fill,
@@ -280,48 +278,12 @@ internal sealed class HistoryForm : Form
         _top.AddIcon("history.settings", Icons.Glyph(GlyphSettings, size, ink), ShowSettingsPage);
         _top.AddIcon("history.refresh", Icons.Glyph(GlyphRefresh, size, ink), () => Reload(), "F5");
         _top.AddIcon("history.openFolder", Icons.Glyph(GlyphFolder, size, ink), () => _app.Execute(AppCommand.OpenFolder));
-        // L'OCR è una delle funzioni principali: pulsante con testo e bordo d'accento, sempre attivo
-        _ocrButton = _top.AddText("history.ocr", () => _ = ExtractTextAsync(), ThemedRenderer.Outlined, "Ctrl+T", Icons.Ocr(size, Theme.Current.Accent));
-    }
-
-    /// <summary>
-    /// Riconosce il testo della cattura selezionata (senza selezione: la più recente) e lo copia negli appunti,
-    /// come la destinazione "Copia il testo".
-    /// </summary>
-    private async Task ExtractTextAsync()
-    {
-        string? path = SelectedPaths().FirstOrDefault() ?? (_list.Items.Count > 0 ? _list.Items[0].Tag as string : null);
-        if (_ocrRunning || path is null) return;
-        _ocrRunning = true;
-        if (_ocrButton is not null) _ocrButton.Enabled = false;
-        string status = _statusText.Text ?? "";
-        _statusText.Text = L.T("ocr.working");
-        try
-        {
-            using var image = ImageWriter.Load(path);
-            await _app.RecognizeTextAsync(image);
-        }
-        catch (Exception ex)
-        {
-            Log.Error("OCR dallo storico fallito: " + path, ex);
-            if (!IsDisposed) Dialog(() => MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error));
-        }
-        finally
-        {
-            _ocrRunning = false;
-            if (!IsDisposed)
-            {
-                _statusText.Text = status;
-                if (_ocrButton is not null) _ocrButton.Enabled = true;
-            }
-        }
     }
 
     private void BuildMenu()
     {
         Add("history.open", OpenSelected, "Invio");
         Add("history.copy", CopySelected, "Ctrl+C");
-        Add("history.ocr", () => _ = ExtractTextAsync(), "Ctrl+T");
         Add("history.showInFolder", () =>
         {
             if (SelectedPaths().FirstOrDefault() is { } path) Destinations.ShowInExplorer(path);
@@ -685,7 +647,6 @@ internal sealed class HistoryForm : Form
             case Keys.Enter: OpenSelected(); return true;
             case Keys.Delete: DeleteSelected(); return true;
             case Keys.Control | Keys.C: CopySelected(); return true;
-            case Keys.Control | Keys.T: _ = ExtractTextAsync(); return true;
             case Keys.Control | Keys.V: PasteImages(); return true;
             case Keys.Control | Keys.A:
                 _list.BeginUpdate();

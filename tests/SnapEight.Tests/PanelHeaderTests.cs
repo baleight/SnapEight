@@ -29,7 +29,7 @@ public class PanelHeaderTests
             try
             {
                 using var form = new Form { ClientSize = new Size(380, 300), Font = SystemFonts.MessageBoxFont };
-                var header = new PanelHeader(L.T(title), form.Font, 96);
+                var header = new PanelHeader(L.T(title), form.Font ?? Control.DefaultFont, 96);
                 fill(header);
                 form.Controls.Add(header);
                 form.CreateControl();
@@ -54,7 +54,6 @@ public class PanelHeaderTests
         h.AddIcon("history.settings", Icon(h), () => { });
         h.AddIcon("history.refresh", Icon(h), () => { }, "F5");
         h.AddIcon("history.openFolder", Icon(h), () => { });
-        h.AddText("history.ocr", () => { }, ThemedRenderer.Outlined, "Ctrl+T", Icon(h));
     }, h => Assert.All(h.Items.Cast<ToolStripItem>(), item => Assert.Equal(ToolStripItemPlacement.Main, item.Placement)));
 
     [Theory]

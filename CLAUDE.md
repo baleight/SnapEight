@@ -103,8 +103,7 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   sempre su una riga sola (`FitNavRow`: se non ci sta passa ai nomi brevi `settings.xxxShort` e poi a voci più strette).
 - **Intestazione comune** (`App/PanelHeader.cs`): titolo a sinistra e azioni a destra su una riga sola, in storico, impostazioni dello storico e
   `SettingsForm` (Annulla e Salva nella riga del titolo, niente barra in fondo; Invio/Ctrl+S salvano, Esc annulla). Pulsanti con testo: `ThemedRenderer.Primary`
-  (pieno d'accento) o `ThemedRenderer.Outlined` (bordo d'accento, per l'OCR: "Estrai testo" nello storico, che usa la cattura selezionata o la più recente,
-  e nell'editor subito dopo "Copia ed esci"). `PanelHeaderTests` controlla che stiano nei 380 px dello storico in italiano e in inglese.
+  (pieno d'accento) o `ThemedRenderer.Outlined` (bordo d'accento, per l'OCR: "Estrai testo" solo nell'editor, affianco a "Immagine"). `PanelHeaderTests` controlla che stiano nei 380 px dello storico in italiano e in inglese.
 - **Aggiornamenti:** `UpdateChecker` legge l'ultima release di `baleight/SnapEight` su GitHub, 20 s dopo l'avvio e al massimo una volta al giorno
   (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe` e la sua
   firma `.sig` in `%LOCALAPPDATA%\SnapEight\Updates\<guid>`, verifica la firma ECDSA con `UpdateChecker.PublicKey` e solo allora lo avvia con `/SILENT`.

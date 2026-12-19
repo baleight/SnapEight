@@ -66,7 +66,7 @@ internal sealed class EditorForm : Form
         Icon = app.Tray.AppIcon;
         KeyPreview = true;
         AllowDrop = true;
-        MinimumSize = new Size(650, 530);
+        MinimumSize = new Size(800, 530);
         StartPosition = FormStartPosition.Manual;
 
         Theme.StyleWindow(this);
@@ -133,11 +133,6 @@ internal sealed class EditorForm : Form
         copyExit.Tag = ThemedRenderer.Primary;
         copyExit.TextImageRelation = TextImageRelation.ImageBeforeText;
         copyExit.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
-        // Seconda azione per importanza: OCR con testo e bordo d'accento, subito dopo "Copia ed esci"
-        var ocr = AddButton(_top, "editor.ocr", Icons.Ocr(_iconSize, p.Accent), () => _ = RecognizeTextAsync(), "Ctrl+T");
-        ocr.Tag = ThemedRenderer.Outlined;
-        ocr.TextImageRelation = TextImageRelation.ImageBeforeText;
-        ocr.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
         _top.Items.Add(new ToolStripSeparator());
         AddButton(_top, "editor.saveAs", Icons.Glyph(Icons.SaveAs, _iconSize, _ink), () => _ = SaveAsync(true), "Ctrl+Shift+S");
         AddButton(_top, "editor.saveExit", Icons.Glyph(Icons.SaveExit, _iconSize, _ink), () => _ = SaveThenCloseAsync(), "Ctrl+Shift+Invio");
@@ -158,6 +153,11 @@ internal sealed class EditorForm : Form
         AddButton(_top, "editor.rotateRight", Icons.Glyph(Icons.Rotate, _iconSize, _ink), () => _surface.RotateImage(true), "Ctrl+.");
         AddButton(_top, "editor.border", Icons.Border(_iconSize, _ink), AddBorder, "Ctrl+B");
         AddButton(_top, "editor.insertImage", Icons.Glyph(Icons.Picture, _iconSize, _ink), InsertImage);
+        // L'OCR è in evidenza (testo e bordo d'accento), affianco a "Immagine"
+        var ocr = AddButton(_top, "editor.ocr", Icons.Ocr(_iconSize, p.Accent), () => _ = RecognizeTextAsync(), "Ctrl+T");
+        ocr.Tag = ThemedRenderer.Outlined;
+        ocr.TextImageRelation = TextImageRelation.ImageBeforeText;
+        ocr.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
 
         // Barra compatta: solo icone (il nome è nel suggerimento), un po' di aria attorno
         _top.Padding = new Padding(6 * DeviceDpi / 96, 4 * DeviceDpi / 96, 6 * DeviceDpi / 96, 4 * DeviceDpi / 96);
