@@ -21,12 +21,16 @@ internal sealed class AppSettings
     public string HotkeyFullScreen { get; set; } = "Ctrl+PrintScreen";
     public string HotkeyLastRegion { get; set; } = "Shift+PrintScreen";
     public string HotkeyOcr { get; set; } = "Ctrl+Shift+PrintScreen";
+    /// <summary>Cattura a scorrimento: vuota di default.</summary>
+    public string HotkeyScroll { get; set; } = "";
 
     // Cattura
     public bool CaptureMousePointer { get; set; }
     public int CaptureDelayMs { get; set; }
     public bool PlayCameraSound { get; set; }
     public bool ShowMagnifier { get; set; } = true;
+    /// <summary>Altezza massima della cattura a scorrimento, in pixel.</summary>
+    public int ScrollMaxHeight { get; set; } = 30000;
     /// <summary>UnderMouse | All</summary>
     public string FullScreenMode { get; set; } = "UnderMouse";
     /// <summary>true: Alt+Stamp apre l'overlay in modalità finestra; false: cattura subito la finestra attiva.</summary>

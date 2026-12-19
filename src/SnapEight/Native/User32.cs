@@ -34,8 +34,60 @@ internal struct ICONINFO
     public IntPtr hbmColor;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct MOUSEINPUT
+{
+    public int dx, dy;
+    public int mouseData;
+    public uint dwFlags, time;
+    public IntPtr dwExtraInfo;
+}
+
+/// <summary>INPUT con la sola variante mouse: è la più grande dell'unione, quindi la dimensione coincide con quella di Windows.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct INPUT
+{
+    public uint type;
+    public MOUSEINPUT mi;
+}
+
 internal static unsafe partial class User32
 {
+    public const uint INPUT_MOUSE = 0, MOUSEEVENTF_WHEEL = 0x0800;
+    public const int WHEEL_DELTA = 120, VK_ESCAPE = 0x1B;
+    public const uint GA_ROOT = 2, WDA_EXCLUDEFROMCAPTURE = 0x11, MONITOR_DEFAULTTONEAREST = 2;
+    public const int MDT_EFFECTIVE_DPI = 0;
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    public static partial uint SendInput(uint cInputs, INPUT* pInputs, int cbSize);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetCursorPos(int x, int y);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetCursorPos(out POINT lpPoint);
+
+    [LibraryImport("user32.dll")]
+    public static partial short GetAsyncKeyState(int vKey);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr WindowFromPoint(POINT point);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+    [LibraryImport("shcore.dll")]
+    public static partial int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
     public const uint MOD_ALT = 0x1, MOD_CONTROL = 0x2, MOD_SHIFT = 0x4, MOD_WIN = 0x8, MOD_NOREPEAT = 0x4000;
     public const uint GW_HWNDNEXT = 2, GW_CHILD = 5;
     public const int GWL_EXSTYLE = -20;

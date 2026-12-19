@@ -7,7 +7,10 @@ using SnapEight.Output;
 
 namespace SnapEight.Settings;
 
-/// <summary>Finestra delle impostazioni (aperta da tray e da riga di comando): il pannello più OK e Annulla.</summary>
+/// <summary>
+/// Finestra delle impostazioni (aperta da tray e da riga di comando): il pannello sotto la stessa intestazione dello storico,
+/// con Annulla e Salva sulla riga del titolo. Invio e Ctrl+S salvano, Esc annulla.
+/// </summary>
 internal sealed class SettingsForm : Form
 {
     public SettingsPanel Panel { get; }
@@ -23,20 +26,43 @@ internal sealed class SettingsForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(640, 420);
+        ClientSize = new Size(640, 450);
         Theme.StyleWindow(this);
 
         Panel = new SettingsPanel(settings, installUpdate: installUpdate);
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
-        var cancel = new Button { Text = L.T("dialog.cancel"), DialogResult = DialogResult.Cancel, AutoSize = true };
-        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
-        buttons.Controls.Add(cancel);
-        buttons.Controls.Add(ok);
+        var header = new PanelHeader(L.T("settings.title"), Font, DeviceDpi);
+        header.AddText("settings.save", () => Finish(DialogResult.OK), ThemedRenderer.Primary, "Ctrl+S");
+        header.AddText("dialog.cancel", () => Finish(DialogResult.Cancel), shortcut: "Esc");
         Controls.Add(Panel);
-        Controls.Add(buttons);
-        AcceptButton = ok;
-        CancelButton = cancel;
-        Theme.StyleControls(this, ok);
+        Controls.Add(header);
+        Theme.StyleControls(this);
+    }
+
+    private void Finish(DialogResult result)
+    {
+        DialogResult = result;
+        Close();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        switch (keyData)
+        {
+            case Keys.Escape: Finish(DialogResult.Cancel); return true;
+            case Keys.Control | Keys.S: Finish(DialogResult.OK); return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    // Come il vecchio pulsante predefinito: Invio salva solo se il controllo attivo non lo usa per sé
+    protected override bool ProcessDialogKey(Keys keyData)
+    {
+        if (keyData == Keys.Enter)
+        {
+            Finish(DialogResult.OK);
+            return true;
+        }
+        return base.ProcessDialogKey(keyData);
     }
 }
 
@@ -251,6 +277,7 @@ internal sealed class SettingsPanel : UserControl
         var boxes = new List<TextBox>
         {
             AddHotkey("tray.region", _settings.HotkeyRegion, v => _settings.HotkeyRegion = v),
+            AddHotkey("tray.scroll", _settings.HotkeyScroll, v => _settings.HotkeyScroll = v),
             AddHotkey("tray.window", _settings.HotkeyWindow, v => _settings.HotkeyWindow = v),
             AddHotkey("tray.fullScreen", _settings.HotkeyFullScreen, v => _settings.HotkeyFullScreen = v),
             AddHotkey("tray.lastRegion", _settings.HotkeyLastRegion, v => _settings.HotkeyLastRegion = v),

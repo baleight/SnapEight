@@ -146,6 +146,7 @@ internal sealed class AppController : ApplicationContext
         Try(Settings.HotkeyFullScreen, AppCommand.CaptureFullScreen);
         Try(Settings.HotkeyLastRegion, AppCommand.CaptureLastRegion);
         Try(Settings.HotkeyOcr, AppCommand.CaptureText);
+        Try(Settings.HotkeyScroll, AppCommand.CaptureScroll);
 
         if (failed.Count > 0)
         {
@@ -165,7 +166,7 @@ internal sealed class AppController : ApplicationContext
     public void OfferPrintScreenKey()
     {
         if (Settings.AskedPrintScreenKey) return;
-        bool usesPrintScreen = new[] { Settings.HotkeyRegion, Settings.HotkeyWindow, Settings.HotkeyFullScreen, Settings.HotkeyLastRegion, Settings.HotkeyOcr }
+        bool usesPrintScreen = new[] { Settings.HotkeyRegion, Settings.HotkeyWindow, Settings.HotkeyFullScreen, Settings.HotkeyLastRegion, Settings.HotkeyOcr, Settings.HotkeyScroll }
             .Any(h => Hotkey.Parse(h).Key == Keys.PrintScreen);
         if (!usesPrintScreen || !Autostart.SnippingToolOwnsPrintScreen) return;
 
@@ -208,6 +209,7 @@ internal sealed class AppController : ApplicationContext
                 case "--window": Execute(AppCommand.CaptureWindow); break;
                 case "--activewindow": Execute(AppCommand.CaptureActiveWindow); break;
                 case "--last": Execute(AppCommand.CaptureLastRegion); break;
+                case "--scroll": Execute(AppCommand.CaptureScroll); break;
                 case "--ocr": Execute(AppCommand.CaptureText); break;
                 case "--fullscreen": Execute(AppCommand.CaptureFullScreen, null); break;
                 case "--monitor": Execute(AppCommand.CaptureFullScreen, Next()); break;
@@ -243,6 +245,7 @@ internal sealed class AppController : ApplicationContext
                 case AppCommand.CaptureFullScreen: Capture(CaptureMode.FullScreen, argument); break;
                 case AppCommand.CaptureLastRegion: Capture(CaptureMode.LastRegion); break;
                 case AppCommand.CaptureText: Capture(CaptureMode.Region, ocr: true); break;
+                case AppCommand.CaptureScroll: Capture(CaptureMode.Scroll); break;
                 case AppCommand.OpenFile: OpenFile(argument); break;
                 case AppCommand.OpenClipboard:
                     if (ImageWriter.FromClipboard() is { } pasted) OpenEditor(pasted, "", null);

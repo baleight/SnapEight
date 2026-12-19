@@ -43,6 +43,7 @@ internal sealed class SelectionOverlay : Form
     private Visual _visual;
     private bool _painted;
 
+    private readonly bool _regionOnly;
     private bool _windowMode, _includeCursor, _showMagnifier, _ocr;
     private Point _mouse;
     private bool _pressed, _dragging;
@@ -56,8 +57,11 @@ internal sealed class SelectionOverlay : Form
     public OverlayResult? Result { get; private set; }
 
     public SelectionOverlay(DibSurface screen, Rectangle virtualScreen, IReadOnlyList<WindowInfo> windows, CursorImage? cursor,
-        bool windowMode, bool includeCursor, bool showMagnifier, bool ocr, Action? firstPaint = null)
+        bool windowMode, bool includeCursor, bool showMagnifier, bool ocr, Action? firstPaint = null, bool regionOnly = false)
     {
+        // Sola regione (cattura a scorrimento): niente scelta delle finestre e niente OCR
+        _regionOnly = regionOnly;
+        if (regionOnly) windowMode = ocr = false;
         _screenSurface = screen;
         _screen = screen.Bitmap;
         _virtual = virtualScreen;
@@ -428,6 +432,7 @@ internal sealed class SelectionOverlay : Form
             case Keys.Up: MoveCursor(0, -step); break;
             case Keys.Down: MoveCursor(0, step); break;
             case Keys.Space:
+                if (_regionOnly) break;
                 _windowMode = !_windowMode;
                 CancelDrag();
                 break;
@@ -458,6 +463,7 @@ internal sealed class SelectionOverlay : Form
                 UpdateVisual(full: true);
                 break;
             case Keys.T:
+                if (_regionOnly) break;
                 _ocr = !_ocr;
                 UpdateVisual(full: true);
                 break;

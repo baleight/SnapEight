@@ -20,7 +20,9 @@ internal sealed class HistoryForm : Form
         GlyphClose = "";
 
     private readonly AppController _app;
-    private readonly ToolStrip _top = new() { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
+    private readonly PanelHeader _top;
+    private ToolStripButton? _ocrButton;
+    private bool _ocrRunning;
     private readonly ListView _list = new()
     {
         Dock = DockStyle.Fill,
@@ -73,7 +75,6 @@ internal sealed class HistoryForm : Form
         _app = app;
         _select = select;
         int dpi = DeviceDpi;
-        int iconSize = 24 * dpi / 96;
 
         Text = L.T("history.title");
         Icon = app.Tray.AppIcon;
@@ -84,6 +85,7 @@ internal sealed class HistoryForm : Form
         _list.HandleCreated += (_, _) => Native.Dwm.SetScrollBarTheme(_list.Handle, Theme.Current.Dark);
         Font = SystemFonts.MessageBoxFont;
         KeyPreview = true;
+        _top = new PanelHeader(L.T("history.heading"), Font, dpi);
         // Pannello senza bordo ancorato all'angolo in basso a destra, vicino all'orologio
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -117,7 +119,7 @@ internal sealed class HistoryForm : Form
         }
         _closeTimer.Tick += (_, _) => CloseAfterMouseUp();
 
-        BuildToolBar(iconSize);
+        BuildToolBar();
         BuildMenu();
         _status.Items.Add(_statusText);
 
@@ -200,20 +202,14 @@ internal sealed class HistoryForm : Form
         if (_settingsPanel is not null || !_app.BeginSettingsEdit()) return;
         _settingsPanel = new SettingsPanel(_app.Settings, compact: true, installUpdate: u => _app.InstallUpdateAsync(u));
 
-        var title = new Label { Text = L.T("settings.title"), Dock = DockStyle.Top, AutoSize = false, Height = 34 * DeviceDpi / 96,
-            TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10 * DeviceDpi / 96, 0, 0, 0), Font = new Font(Font, FontStyle.Bold) };
-        var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(6) };
-        var cancel = new Button { Text = L.T("dialog.cancel"), AutoSize = true };
-        var save = new Button { Text = L.T("settings.save"), AutoSize = true };
-        cancel.Click += (_, _) => CloseSettingsPage(save: false);
-        save.Click += (_, _) => CloseSettingsPage(save: true);
-        buttons.Controls.Add(cancel);
-        buttons.Controls.Add(save);
-        Theme.StyleControls(buttons, save);
+        // Stessa intestazione dello storico: titolo a sinistra, Annulla, Salva e la X (che annulla) a destra
+        var header = new PanelHeader(L.T("settings.title"), Font, DeviceDpi);
+        header.AddIcon("history.close", Icons.Glyph(GlyphClose, header.ImageScalingSize.Width, Theme.Current.Text), () => CloseSettingsPage(save: false), "Esc");
+        header.AddText("settings.save", () => CloseSettingsPage(save: true), ThemedRenderer.Primary, "Ctrl+S");
+        header.AddText("dialog.cancel", () => CloseSettingsPage(save: false), shortcut: "Esc");
 
         _settingsHost.Controls.Add(_settingsPanel);
-        _settingsHost.Controls.Add(title);
-        _settingsHost.Controls.Add(buttons);
+        _settingsHost.Controls.Add(header);
         _top.Visible = _list.Visible = _status.Visible = false;
         _settingsHost.Visible = true;
     }
@@ -275,33 +271,49 @@ internal sealed class HistoryForm : Form
 
     // ---- costruzione ----------------------------------------------------------------------
 
-    private void BuildToolBar(int iconSize)
+    private void BuildToolBar()
     {
-        _top.ImageScalingSize = new Size(iconSize, iconSize);
+        int size = _top.ImageScalingSize.Width;
         var ink = Theme.Current.Text;
-        int gap = 6 * DeviceDpi / 96;
-        _top.Padding = new Padding(gap, gap, gap, gap);
-        _top.Items.Add(new ToolStripLabel(L.T("history.heading")) { Font = new Font(Font, FontStyle.Bold), Margin = new Padding(gap, 0, 0, 0) });
         // Gli elementi allineati a destra si dispongono da destra verso sinistra: il primo aggiunto è il più esterno
-        AddButton("history.close", GlyphClose, Close, "Esc");
-        AddButton("history.settings", GlyphSettings, ShowSettingsPage);
-        AddButton("history.refresh", GlyphRefresh, () => Reload(), "F5");
-        AddButton("history.openFolder", GlyphFolder, () => _app.Execute(AppCommand.OpenFolder));
+        _top.AddIcon("history.close", Icons.Glyph(GlyphClose, size, ink), Close, "Esc");
+        _top.AddIcon("history.settings", Icons.Glyph(GlyphSettings, size, ink), ShowSettingsPage);
+        _top.AddIcon("history.refresh", Icons.Glyph(GlyphRefresh, size, ink), () => Reload(), "F5");
+        _top.AddIcon("history.openFolder", Icons.Glyph(GlyphFolder, size, ink), () => _app.Execute(AppCommand.OpenFolder));
+        // L'OCR è una delle funzioni principali: pulsante con testo e bordo d'accento, sempre attivo
+        _ocrButton = _top.AddText("history.ocr", () => _ = ExtractTextAsync(), ThemedRenderer.Outlined, "Ctrl+T", Icons.Ocr(size, Theme.Current.Accent));
+    }
 
-        ToolStripButton AddButton(string key, string glyph, Action action, string shortcut = "")
+    /// <summary>
+    /// Riconosce il testo della cattura selezionata (senza selezione: la più recente) e lo copia negli appunti,
+    /// come la destinazione "Copia il testo".
+    /// </summary>
+    private async Task ExtractTextAsync()
+    {
+        string? path = SelectedPaths().FirstOrDefault() ?? (_list.Items.Count > 0 ? _list.Items[0].Tag as string : null);
+        if (_ocrRunning || path is null) return;
+        _ocrRunning = true;
+        if (_ocrButton is not null) _ocrButton.Enabled = false;
+        string status = _statusText.Text ?? "";
+        _statusText.Text = L.T("ocr.working");
+        try
         {
-            string text = L.T(key);
-            var button = new ToolStripButton(text, Icons.Glyph(glyph, iconSize, ink))
+            using var image = ImageWriter.Load(path);
+            await _app.RecognizeTextAsync(image);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("OCR dallo storico fallito: " + path, ex);
+            if (!IsDisposed) Dialog(() => MessageBox.Show(this, ex.Message, "SnapEight", MessageBoxButtons.OK, MessageBoxIcon.Error));
+        }
+        finally
+        {
+            _ocrRunning = false;
+            if (!IsDisposed)
             {
-                DisplayStyle = ToolStripItemDisplayStyle.Image,
-                Alignment = ToolStripItemAlignment.Right,
-                Padding = new Padding(4 * DeviceDpi / 96),
-                ToolTipText = shortcut.Length > 0 ? $"{text} ({shortcut})" : text,
-                AutoToolTip = false,
-            };
-            button.Click += (_, _) => action();
-            _top.Items.Add(button);
-            return button;
+                _statusText.Text = status;
+                if (_ocrButton is not null) _ocrButton.Enabled = true;
+            }
         }
     }
 
@@ -309,6 +321,7 @@ internal sealed class HistoryForm : Form
     {
         Add("history.open", OpenSelected, "Invio");
         Add("history.copy", CopySelected, "Ctrl+C");
+        Add("history.ocr", () => _ = ExtractTextAsync(), "Ctrl+T");
         Add("history.showInFolder", () =>
         {
             if (SelectedPaths().FirstOrDefault() is { } path) Destinations.ShowInExplorer(path);
@@ -662,6 +675,7 @@ internal sealed class HistoryForm : Form
         if (_settingsPanel is not null)
         {
             if (keyData == Keys.Escape) { CloseSettingsPage(save: false); return true; }
+            if (keyData == (Keys.Control | Keys.S)) { CloseSettingsPage(save: true); return true; }
             return base.ProcessCmdKey(ref msg, keyData);
         }
         switch (keyData)
@@ -671,6 +685,7 @@ internal sealed class HistoryForm : Form
             case Keys.Enter: OpenSelected(); return true;
             case Keys.Delete: DeleteSelected(); return true;
             case Keys.Control | Keys.C: CopySelected(); return true;
+            case Keys.Control | Keys.T: _ = ExtractTextAsync(); return true;
             case Keys.Control | Keys.V: PasteImages(); return true;
             case Keys.Control | Keys.A:
                 _list.BeginUpdate();
@@ -695,7 +710,6 @@ internal sealed class HistoryForm : Form
             _closeTimer.Dispose();
             _menu.Dispose();
             _thumbs.Dispose();
-            foreach (ToolStripItem item in _top.Items) item.Image?.Dispose();
         }
         base.Dispose(disposing);
     }

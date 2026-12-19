@@ -9,6 +9,9 @@ internal sealed class ThemedRenderer : ToolStripProfessionalRenderer
     /// <summary>Tag del pulsante principale di una barra (pieno, col colore d'accento).</summary>
     public static readonly object Primary = new();
 
+    /// <summary>Tag di un pulsante da mettere in evidenza senza farne l'azione principale: bordo e testo d'accento.</summary>
+    public static readonly object Outlined = new();
+
     public ThemedRenderer() : base(new Colors()) => RoundedEdges = false;
 
     private static Palette P => Theme.Current;
@@ -49,7 +52,17 @@ internal sealed class ThemedRenderer : ToolStripProfessionalRenderer
             : item.Pressed ? P.Pressed
             : item.Selected ? P.Hover
             : null;
-        if (fill is { } color) Theme.FillRound(e.Graphics, color, new RectangleF(1, 1, item.Width - 2, item.Height - 2), Radius(item));
+        var bounds = new RectangleF(1, 1, item.Width - 2, item.Height - 2);
+        if (fill is { } color) Theme.FillRound(e.Graphics, color, bounds, Radius(item));
+        if (item.Enabled && ReferenceEquals(item.Tag, Outlined))
+        {
+            using var path = Theme.RoundRect(new RectangleF(1.5f, 1.5f, item.Width - 3, item.Height - 3), Radius(item));
+            using var pen = new Pen(P.Accent, 1.5f * (item.Owner?.DeviceDpi ?? 96) / 96f);
+            var smoothing = e.Graphics.SmoothingMode;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.DrawPath(pen, path);
+            e.Graphics.SmoothingMode = smoothing;
+        }
     }
 
     protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
@@ -64,7 +77,8 @@ internal sealed class ThemedRenderer : ToolStripProfessionalRenderer
         // I collegamenti della barra di stato tengono il loro colore
         if (e.Item is not ToolStripLabel { IsLink: true })
         {
-            e.TextColor = !e.Item.Enabled ? P.Muted : IsAccent(e.Item) ? P.AccentText : P.Text;
+            e.TextColor = !e.Item.Enabled ? P.Muted : IsAccent(e.Item) ? P.AccentText
+                : ReferenceEquals(e.Item.Tag, Outlined) ? P.Accent : P.Text;
         }
         base.OnRenderItemText(e);
     }

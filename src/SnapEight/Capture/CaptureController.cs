@@ -2,12 +2,13 @@ using System.Diagnostics;
 using System.Media;
 using SnapEight.App;
 using SnapEight.Capture.Overlay;
+using SnapEight.Capture.Scroll;
 using SnapEight.Localization;
 using SnapEight.Native;
 
 namespace SnapEight.Capture;
 
-internal enum CaptureMode { Region, Window, ActiveWindow, FullScreen, LastRegion }
+internal enum CaptureMode { Region, Window, ActiveWindow, FullScreen, LastRegion, Scroll }
 
 /// <summary>
 /// Una cattura dall'inizio alla fine: congela tutti i monitor, fa scegliere la regione (se serve),
@@ -52,11 +53,13 @@ internal sealed class CaptureController(AppController app)
                     region = new Rectangle(s.LastRegion![0], s.LastRegion[1], s.LastRegion[2], s.LastRegion[3]);
                     break;
                 default:
-                    var windows = WindowFinder.Snapshot(virtualScreen);
+                    bool scroll = mode == CaptureMode.Scroll;
+                    List<WindowInfo> windows = scroll ? [] : WindowFinder.Snapshot(virtualScreen);
 
                     using (var overlay = new SelectionOverlay(screen, virtualScreen, windows, cursor, mode == CaptureMode.Window,
-                               includeCursor, s.ShowMagnifier, ocr,
-                               () => Log.Info($"Overlay visibile in {timer.ElapsedMilliseconds} ms (cattura schermo {grabMs} ms, {windows.Count} finestre)")))
+                               includeCursor, s.ShowMagnifier, ocr && !scroll,
+                               () => Log.Info($"Overlay visibile in {timer.ElapsedMilliseconds} ms (cattura schermo {grabMs} ms, {windows.Count} finestre)"),
+                               regionOnly: scroll))
                     {
 
                         overlay.ShowDialog();
@@ -65,7 +68,7 @@ internal sealed class CaptureController(AppController app)
                         ocr = picked.Ocr;
                         includeCursor = picked.IncludeCursor && !ocr;
                         if (picked.Window is not null) titleWindow = picked.Window.Handle;
-                        else
+                        else if (!scroll)
                         {
                             s.LastRegion = [region.X, region.Y, region.Width, region.Height];
                             s.Save();
@@ -76,6 +79,7 @@ internal sealed class CaptureController(AppController app)
 
             region.Intersect(virtualScreen);
             if (region.Width < 1 || region.Height < 1) return null;
+            if (mode == CaptureMode.Scroll) return (await ScrollAsync(region), false);
 
             var image = ScreenGrabber.Crop(screen.Bitmap, virtualScreen, region, monitors, includeCursor ? cursor : null);
             var (title, process) = WindowFinder.Describe(titleWindow);
@@ -87,6 +91,26 @@ internal sealed class CaptureController(AppController app)
         {
             _busy = false;
         }
+    }
+
+    /// <summary>Cattura a scorrimento dell'area scelta: avvisa se si è fermata prima della fine del contenuto.</summary>
+    private async Task<CaptureResult> ScrollAsync(Rectangle region)
+    {
+        var s = app.Settings;
+        var outcome = await ScrollCapture.RunAsync(region, s.ScrollMaxHeight);
+        string? message = outcome.Reason switch
+        {
+            ScrollStop.Limit => L.T("scroll.limit", outcome.Image.Height),
+            ScrollStop.NoMatch => L.T("scroll.noMatch", outcome.Image.Height),
+            ScrollStop.NoScroll => L.T("scroll.noScroll"),
+            _ => null,
+        };
+        if (message is not null) app.Tray.ShowBalloon("SnapEight", message);
+
+        var (title, process) = WindowFinder.Describe(outcome.Window);
+        if (s.PlayCameraSound) Shutter.Play();
+        Log.Info($"Cattura {CaptureMode.Scroll} {outcome.Image.Width}x{outcome.Image.Height} da '{title}'");
+        return new CaptureResult(outcome.Image, WindowFinder.CleanTitle(title, s.TitleCleanupPatterns), process, DateTime.Now);
     }
 
     private static Rectangle FullScreenRegion(string argument, Rectangle virtualScreen)

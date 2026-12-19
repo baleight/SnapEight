@@ -40,6 +40,12 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Overlay:** lo schermo congelato e l'oscuramento si disegnano con GDI (`DibSurface`, `BitBlt`, `GdiAlphaBlend`).
   Con GDI+ il primo disegno di due monitor Full HD costava 100–200 ms; con GDI l'overlay compare in 50–100 ms.
   Si ridisegnano solo i rettangoli cambiati (`UpdateVisual`).
+- **Cattura a scorrimento** (`CaptureMode.Scroll`, `Capture/Scroll/`, tray "Cattura a scorrimento", `--scroll`, `HotkeyScroll` vuota di default):
+  overlay in sola regione (`regionOnly`: niente finestre né OCR, `LastRegion` non si salva), poi `ScrollCapture.RunAsync` fa scorrere l'area con la
+  rotellina (`SendInput`, cursore a 8 px dal bordo sinistro, poi rimesso dov'era), aspetta che l'immagine si fermi e passa ogni fotogramma a
+  `ScrollStitcher` (logica pura, test con bitmap sintetiche: hash di riga, fasce fisse in alto e in basso, barra di scorrimento tagliata).
+  Si ferma a fine contenuto, con Esc o muovendo il mouse, a `ScrollMaxHeight` (30000) o se non trova la giunta; un fumetto spiega Limit, NoMatch e NoScroll.
+  `ScrollProgress` mostra l'altezza ed è esclusa dalla cattura (`WDA_EXCLUDEFROMCAPTURE`). Soglie e flusso: vedi i commenti in `ScrollStitcher`.
 - **Cronologia dell'editor:** ogni passo tiene una copia dell'elenco degli oggetti (`EditorState`); le bitmap solo nei passi
   che cambiano l'immagine. Ogni modifica passa da `Surface.Apply(chiave, azione)`; chiavi uguali consecutive si uniscono.
 - **Tela che si allarga:** `Surface.Commit` chiama `GrowCanvasToFit`: se un oggetto esce dalla tela (`Drawable.ContentBounds`: inserito, disegnato,
@@ -64,7 +70,7 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   pacchetto sono private e Windows non le vede. `StoreMigration` (in `Program.Main`, prima dell'istanza singola) propone una volta sola
   (`StoreMigrationAsked`) di disinstallare la versione di GitHub: avvia solo un `unins###.exe` dentro la `InstallLocation` registrata da Inno Setup.
   Pacchetto: `installer/msix/Build-Msix.ps1`.
-- **Prove da riga di comando:** `--region`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
+- **Prove da riga di comando:** `--region`, `--scroll`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Si apre da solo dopo ogni cattura salvata nella cartella, con la cattura
   selezionata (`AppController.Capture` → `ShowHistory(path)`), al posto della notifica "Salvato"; non se tra le destinazioni c'è l'editor. Pannello senza bordo in basso a destra che sale dal bordo
@@ -95,6 +101,10 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   le finestre già aperte non cambiano tema. Niente `SystemColors` nel codice nuovo: si usano i colori di `Theme.Current`.
   Le impostazioni non hanno più schede: `SettingsPanel` ha la navigazione a sinistra (`NavItem`), in alto nella versione `compact` dello storico,
   sempre su una riga sola (`FitNavRow`: se non ci sta passa ai nomi brevi `settings.xxxShort` e poi a voci più strette).
+- **Intestazione comune** (`App/PanelHeader.cs`): titolo a sinistra e azioni a destra su una riga sola, in storico, impostazioni dello storico e
+  `SettingsForm` (Annulla e Salva nella riga del titolo, niente barra in fondo; Invio/Ctrl+S salvano, Esc annulla). Pulsanti con testo: `ThemedRenderer.Primary`
+  (pieno d'accento) o `ThemedRenderer.Outlined` (bordo d'accento, per l'OCR: "Estrai testo" nello storico, che usa la cattura selezionata o la più recente,
+  e nell'editor subito dopo "Copia ed esci"). `PanelHeaderTests` controlla che stiano nei 380 px dello storico in italiano e in inglese.
 - **Aggiornamenti:** `UpdateChecker` legge l'ultima release di `baleight/SnapEight` su GitHub, 20 s dopo l'avvio e al massimo una volta al giorno
   (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe` e la sua
   firma `.sig` in `%LOCALAPPDATA%\SnapEight\Updates\<guid>`, verifica la firma ECDSA con `UpdateChecker.PublicKey` e solo allora lo avvia con `/SILENT`.

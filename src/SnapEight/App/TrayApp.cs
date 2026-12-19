@@ -58,6 +58,9 @@ internal sealed class TrayApp : IDisposable
         string lang = L.Language;
 
         Add("tray.region", AppCommand.CaptureRegion, Hotkey.Parse(s.HotkeyRegion).ToDisplay(lang));
+        // L'OCR subito dopo la regione: è una delle funzioni più usate
+        Add("tray.text", AppCommand.CaptureText, Hotkey.Parse(s.HotkeyOcr).ToDisplay(lang));
+        Add("tray.scroll", AppCommand.CaptureScroll, Hotkey.Parse(s.HotkeyScroll).ToDisplay(lang));
         Add("tray.lastRegion", AppCommand.CaptureLastRegion, Hotkey.Parse(s.HotkeyLastRegion).ToDisplay(lang));
         Add("tray.window", AppCommand.CaptureWindow, s.WindowHotkeyInteractive ? Hotkey.Parse(s.HotkeyWindow).ToDisplay(lang) : "");
         _monitors = new ToolStripMenuItem(L.T("tray.fullScreen")) { ShortcutKeyDisplayString = Hotkey.Parse(s.HotkeyFullScreen).ToDisplay(lang) };
@@ -80,7 +83,6 @@ internal sealed class TrayApp : IDisposable
             if (windows.DropDownItems.Count == 0) windows.DropDownItems.Add(new ToolStripMenuItem("—") { Enabled = false });
         };
         _menu.Items.Add(windows);
-        Add("tray.text", AppCommand.CaptureText, Hotkey.Parse(s.HotkeyOcr).ToDisplay(lang));
         _menu.Items.Add(new ToolStripSeparator());
         Add("tray.history", AppCommand.History);
         Add("tray.openFile", AppCommand.OpenFile);

@@ -52,4 +52,27 @@ public class HotkeyTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void Scroll_settings_have_defaults_and_round_trip()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "sse-test-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var settings = AppSettings.LoadFrom(path);
+            Assert.Equal("", settings.HotkeyScroll);
+            Assert.Equal(30000, settings.ScrollMaxHeight);
+            settings.HotkeyScroll = "Ctrl+Alt+S";
+            settings.ScrollMaxHeight = 12000;
+            settings.Save();
+
+            var loaded = AppSettings.LoadFrom(path);
+            Assert.Equal("Ctrl+Alt+S", loaded.HotkeyScroll);
+            Assert.Equal(12000, loaded.ScrollMaxHeight);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

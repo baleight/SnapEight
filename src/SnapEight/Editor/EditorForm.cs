@@ -133,6 +133,11 @@ internal sealed class EditorForm : Form
         copyExit.Tag = ThemedRenderer.Primary;
         copyExit.TextImageRelation = TextImageRelation.ImageBeforeText;
         copyExit.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
+        // Seconda azione per importanza: OCR con testo e bordo d'accento, subito dopo "Copia ed esci"
+        var ocr = AddButton(_top, "editor.ocr", Icons.Ocr(_iconSize, p.Accent), () => _ = RecognizeTextAsync(), "Ctrl+T");
+        ocr.Tag = ThemedRenderer.Outlined;
+        ocr.TextImageRelation = TextImageRelation.ImageBeforeText;
+        ocr.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
         _top.Items.Add(new ToolStripSeparator());
         AddButton(_top, "editor.saveAs", Icons.Glyph(Icons.SaveAs, _iconSize, _ink), () => _ = SaveAsync(true), "Ctrl+Shift+S");
         AddButton(_top, "editor.saveExit", Icons.Glyph(Icons.SaveExit, _iconSize, _ink), () => _ = SaveThenCloseAsync(), "Ctrl+Shift+Invio");
@@ -153,15 +158,13 @@ internal sealed class EditorForm : Form
         AddButton(_top, "editor.rotateRight", Icons.Glyph(Icons.Rotate, _iconSize, _ink), () => _surface.RotateImage(true), "Ctrl+.");
         AddButton(_top, "editor.border", Icons.Border(_iconSize, _ink), AddBorder, "Ctrl+B");
         AddButton(_top, "editor.insertImage", Icons.Glyph(Icons.Picture, _iconSize, _ink), InsertImage);
-        _top.Items.Add(new ToolStripSeparator());
-        AddButton(_top, "editor.ocr", Icons.Ocr(_iconSize, _ink), () => _ = RecognizeTextAsync(), "Ctrl+T");
 
         // Barra compatta: solo icone (il nome è nel suggerimento), un po' di aria attorno
         _top.Padding = new Padding(6 * DeviceDpi / 96, 4 * DeviceDpi / 96, 6 * DeviceDpi / 96, 4 * DeviceDpi / 96);
         foreach (var button in _top.Items.OfType<ToolStripButton>())
         {
             button.Margin = new Padding(1, 0, 1, 0);
-            if (ReferenceEquals(button, copyExit)) continue;
+            if (ReferenceEquals(button, copyExit) || ReferenceEquals(button, ocr)) continue;
             button.DisplayStyle = ToolStripItemDisplayStyle.Image;
             button.Padding = new Padding(4 * DeviceDpi / 96);
         }

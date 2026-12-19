@@ -10,6 +10,7 @@ internal enum AppCommand
     CaptureFullScreen,
     CaptureLastRegion,
     CaptureText,
+    CaptureScroll,
     OpenFile,
     OpenClipboard,
     OpenFolder,
