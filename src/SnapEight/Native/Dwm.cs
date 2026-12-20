@@ -5,7 +5,7 @@ namespace SnapEight.Native;
 /// <summary>Attributi delle finestre di Windows 11: barra del titolo scura, angoli arrotondati, colore del bordo.</summary>
 internal static partial class Dwm
 {
-    private const int UseImmersiveDarkMode = 20, WindowCornerPreference = 33, BorderColor = 34;
+    private const int UseImmersiveDarkMode = 20, WindowCornerPreference = 33, BorderColor = 34, CaptionColor = 35;
     private const int CornerRound = 2;
 
     [LibraryImport("dwmapi.dll")]
@@ -31,6 +31,13 @@ internal static partial class Dwm
     {
         int value = color.R | color.G << 8 | color.B << 16;
         _ = DwmSetWindowAttribute(hwnd, BorderColor, ref value, sizeof(int));
+    }
+
+    /// <summary>Colore della barra del titolo (Windows 11), per farla continuare nel fondo della finestra.</summary>
+    public static void SetCaptionColor(IntPtr hwnd, Color color)
+    {
+        int value = color.R | color.G << 8 | color.B << 16;
+        _ = DwmSetWindowAttribute(hwnd, CaptionColor, ref value, sizeof(int));
     }
 
     /// <summary>Barre di scorrimento e intestazioni scure (o chiare) per liste e pannelli.</summary>

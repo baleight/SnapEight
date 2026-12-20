@@ -88,7 +88,7 @@ internal sealed class TextLayer
 
     public void ClearSelection() => _from = _to = -1;
 
-    /// <summary>Il testo selezionato: parole separate da spazio, righe da a capo.</summary>
+    /// <summary>Il testo selezionato: parole separate da spazio, colonne da tabulazione, righe da a capo.</summary>
     public string SelectedText => HasSelection ? Join(_from, _to) : "";
 
     /// <summary>Tutto il testo riconosciuto.</summary>
@@ -102,7 +102,7 @@ internal sealed class TextLayer
         var text = new System.Text.StringBuilder();
         for (int i = from; i <= to; i++)
         {
-            if (i > from) text.Append(_lineOf[i] != _lineOf[i - 1] ? Environment.NewLine : " ");
+            if (i > from) text.Append(_lineOf[i] != _lineOf[i - 1] ? Environment.NewLine : OcrLayout.Separator(_words[i]));
             text.Append(_words[i].Text);
         }
         return text.ToString();

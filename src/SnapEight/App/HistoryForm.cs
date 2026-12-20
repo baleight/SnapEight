@@ -15,13 +15,9 @@ internal sealed class HistoryForm : Form
 {
     private const int MaxFiles = 500;
 
-    // Glifi del font di icone di Windows
-    private const string GlyphFolder = "", GlyphRefresh = "", GlyphSettings = "",
-        GlyphClose = "";
-
     private readonly AppController _app;
     private readonly PanelHeader _top;
-    private readonly ListView _list = new()
+    private readonly BufferedList _list = new()
     {
         Dock = DockStyle.Fill,
         View = View.Details,
@@ -34,13 +30,15 @@ internal sealed class HistoryForm : Form
     };
     private readonly ImageList _thumbs = new() { ColorDepth = ColorDepth.Depth32Bit };
     private readonly Label _empty = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Visible = false };
-    private readonly StatusStrip _status = new() { SizingGrip = false };
+    private readonly StatusStrip _status = new() { SizingGrip = false, ShowItemToolTips = true, Tag = ThemedRenderer.OnSurface };
     private readonly ToolStripStatusLabel _statusText = new() { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
     private readonly ContextMenuStrip _menu = new();
     private readonly System.Windows.Forms.Timer _reloadTimer = new() { Interval = 500 };
 
-    /// <summary>Miniature già pronte: percorso → (data di modifica, indice nell'ImageList).</summary>
-    private readonly Dictionary<string, (DateTime Stamp, int Index)> _thumbIndex = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Miniature già pronte: percorso → (data di modifica, immagine). L'ImageList serve solo a dare l'altezza alle righe:
+    /// le miniature hanno i bordi sfumati e si disegnano da qui, perché l'ImageList ne rovina la trasparenza.</summary>
+    private readonly Dictionary<string, (DateTime Stamp, Bitmap Image)> _thumbIndex = new(StringComparer.OrdinalIgnoreCase);
+    private Bitmap? _placeholder;
     private FileSystemWatcher? _watcher;
     private CancellationTokenSource? _loading;
     private string _folder = "";
@@ -64,6 +62,17 @@ internal sealed class HistoryForm : Form
     private bool _dragInside;
     private bool _importing;
 
+    // Riga sotto il mouse e azione della riga selezionata sotto il mouse (0 nessuna, 1 copia, 2 modifica)
+    private int _hotRow = -1, _hotAction;
+    /// <summary>Il riquadro della miniatura dentro la sua cella dell'ImageList (che è alta quasi quanto la riga).</summary>
+    private Size _tile;
+
+    /// <summary>ListView senza sfarfallio quando le righe si ridisegnano al passaggio del mouse.</summary>
+    private sealed class BufferedList : ListView
+    {
+        public BufferedList() => DoubleBuffered = true;
+    }
+
     /// <summary>Il file da selezionare alla prima lettura della cartella (la cattura appena fatta).</summary>
     private string? _select;
 
@@ -77,7 +86,7 @@ internal sealed class HistoryForm : Form
         Text = L.T("history.title");
         Icon = app.Tray.AppIcon;
         Theme.StyleWindow(this, rounded: true);
-        _list.BackColor = _empty.BackColor = Theme.Current.Background;
+        _list.BackColor = _empty.BackColor = Theme.Current.Surface;
         _list.ForeColor = Theme.Current.Text;
         _empty.ForeColor = Theme.Current.Muted;
         _list.HandleCreated += (_, _) => Native.Dwm.SetScrollBarTheme(_list.Handle, Theme.Current.Dark);
@@ -91,13 +100,15 @@ internal sealed class HistoryForm : Form
         StartPosition = FormStartPosition.Manual;
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
         int margin = 12 * dpi / 96;
-        var size = new Size(Math.Min(380 * dpi / 96, area.Width), Math.Min(560 * dpi / 96, area.Height - margin));
+        var size = new Size(Math.Min(380 * dpi / 96, area.Width), Math.Min(640 * dpi / 96, area.Height - margin));
         _slideTo = area.Bottom - size.Height - margin;
         _slideFrom = area.Bottom;
         Bounds = new Rectangle(area.Right - size.Width - margin, _slideTo, size.Width, size.Height);
 
+        // La cella dell'ImageList decide l'altezza della riga (72 px); la miniatura è un riquadro di 80 × 52 al centro.
         // L'ImageList accetta al massimo 256 px per lato
-        _thumbs.ImageSize = new Size(Math.Min(96 * dpi / 96, 256), Math.Min(72 * dpi / 96, 256));
+        _tile = new Size(Math.Min(80 * dpi / 96, 256), Math.Min(52 * dpi / 96, 236));
+        _thumbs.ImageSize = new Size(_tile.Width, Math.Min(70 * dpi / 96, 256));
         // Con l'handle già creato ogni Add copia la bitmap nella lista nativa: la nostra si può liberare subito
         _ = _thumbs.Handle;
         _list.SmallImageList = _thumbs;
@@ -106,6 +117,9 @@ internal sealed class HistoryForm : Form
         _list.SizeChanged += (_, _) => FitColumn();
         _list.ItemActivate += (_, _) => OpenSelected();
         _list.ItemDrag += (_, _) => DragSelected();
+        _list.MouseMove += (_, e) => TrackMouse(e);
+        _list.MouseLeave += (_, _) => SetHot(-1, 0);
+        _list.MouseClick += (_, e) => ClickAction(e);
         _list.Controls.Add(_empty);
         foreach (Control target in (Control[])[_list, _empty])
         {
@@ -119,6 +133,9 @@ internal sealed class HistoryForm : Form
 
         BuildToolBar();
         BuildMenu();
+        _status.AutoSize = false;
+        _status.Height = 40 * dpi / 96;
+        _status.Padding = new Padding(12 * dpi / 96, 0, 12 * dpi / 96, 0);
         _status.Items.Add(_statusText);
 
         Controls.Add(_settingsHost);
@@ -202,7 +219,7 @@ internal sealed class HistoryForm : Form
 
         // Stessa intestazione dello storico: titolo a sinistra, Annulla, Salva e la X (che annulla) a destra
         var header = new PanelHeader(L.T("settings.title"), Font, DeviceDpi);
-        header.AddIcon("history.close", Icons.Glyph(GlyphClose, header.ImageScalingSize.Width, Theme.Current.Text), () => CloseSettingsPage(save: false), "Esc");
+        header.AddIcon("history.close", Icons.Symbol(Symbols.Close, header.ImageScalingSize.Width, Theme.Current.Danger), () => CloseSettingsPage(save: false), "Esc");
         header.AddText("settings.save", () => CloseSettingsPage(save: true), ThemedRenderer.Primary, "Ctrl+S");
         header.AddText("dialog.cancel", () => CloseSettingsPage(save: false), shortcut: "Esc");
 
@@ -239,32 +256,96 @@ internal sealed class HistoryForm : Form
 
     private void FitColumn() => _list.Columns[0].Width = Math.Max(50, _list.ClientSize.Width);
 
-    /// <summary>Riga della lista: miniatura a sinistra, nome e «data · dimensione» a destra.</summary>
+    private int U(int value) => value * DeviceDpi / 96;
+
+    /// <summary>Copia e Modifica compaiono sulla riga selezionata, quando è una sola.</summary>
+    private bool ShowsActions(ListViewItem item) => item.Selected && _list.SelectedItems.Count == 1;
+
+    /// <summary>I due pulsanti di 32 px a destra della riga.</summary>
+    private (Rectangle Copy, Rectangle Edit) ActionRects(Rectangle row)
+    {
+        int side = U(32), y = row.Y + (row.Height - side) / 2, edit = row.Right - U(16) - side;
+        return (new Rectangle(edit - side, y, side, side), new Rectangle(edit, y, side, side));
+    }
+
+    /// <summary>Riga della lista: miniatura a sinistra, nome e «data · dimensione», e sulla riga scelta la barretta d'accento e le azioni.</summary>
     private void DrawRow(object? sender, DrawListViewItemEventArgs e)
     {
         var g = e.Graphics;
         var r = e.Bounds;
-        bool selected = e.Item.Selected;
         var p = Theme.Current;
-        using (var back = new SolidBrush(p.Background)) g.FillRectangle(back, r);
-        int pad = 6 * DeviceDpi / 96;
-        if (selected)
+        float unit = DeviceDpi / 96f;
+        using (var back = new SolidBrush(p.Surface)) g.FillRectangle(back, r);
+        var row = new RectangleF(r.X + U(8), r.Y + 2, r.Width - U(16), r.Height - 4);
+        if (e.Item.Selected)
         {
-            // Riga scelta: fondo d'accento attenuato e barretta piena a sinistra
-            float radius = 6f * DeviceDpi / 96;
-            Theme.FillRound(g, p.Selected, new RectangleF(r.X + 3, r.Y + 1, r.Width - 6, r.Height - 2), radius);
-            Theme.FillRound(g, p.Accent, new RectangleF(r.X + 3, r.Y + r.Height / 4f, 3f * DeviceDpi / 96, r.Height / 2f), 1.5f * DeviceDpi / 96);
+            Theme.FillRound(g, p.SelectedOn(p.Surface), row, Theme.ControlRadius * unit);
+            Theme.AccentBar(g, row, unit, 20f);
         }
-        r.X += pad;
-        r.Width -= pad;
-        if (e.Item.ImageIndex >= 0) _thumbs.Draw(g, r.X + pad, r.Y + (r.Height - _thumbs.ImageSize.Height) / 2, e.Item.ImageIndex);
-        int x = r.X + pad * 2 + _thumbs.ImageSize.Width;
-        var textArea = new Rectangle(x, r.Y, Math.Max(10, r.Right - x - pad), r.Height / 2);
-        var detailArea = new Rectangle(x, r.Y + r.Height / 2, textArea.Width, r.Height / 2);
+        else if (e.Item.Index == _hotRow) Theme.FillRound(g, p.Hover, row, Theme.ControlRadius * unit);
+
+        int x = (int)row.X + U(12);
+        var thumb = e.Item.Tag is string path && _thumbIndex.TryGetValue(path, out var ready) ? ready.Image : _placeholder;
+        if (thumb is not null) g.DrawImageUnscaled(thumb, x, r.Y + (r.Height - thumb.Height) / 2);
+        x += _thumbs.ImageSize.Width + U(12);
+        int right = (int)row.Right - U(8);
+        if (ShowsActions(e.Item))
+        {
+            var (copy, edit) = ActionRects(r);
+            PaintAction(g, copy, Symbols.Copy, _hotAction == 1);
+            PaintAction(g, edit, Symbols.Edit, _hotAction == 2);
+            right = copy.Left - U(4);
+        }
+        var textArea = new Rectangle(x, r.Y, Math.Max(10, right - x), r.Height / 2 - 1);
+        var detailArea = new Rectangle(x, r.Y + r.Height / 2 + 1, textArea.Width, r.Height / 2 - 1);
         var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Left;
         TextRenderer.DrawText(g, e.Item.Text, Font, textArea, p.Text, flags | TextFormatFlags.Bottom);
         string detail = e.Item.SubItems.Count > 1 ? e.Item.SubItems[1].Text : "";
         TextRenderer.DrawText(g, detail, Font, detailArea, p.Muted, flags | TextFormatFlags.Top);
+    }
+
+    private void PaintAction(Graphics g, Rectangle area, string symbol, bool hot)
+    {
+        var p = Theme.Current;
+        if (hot) Theme.FillRound(g, p.Hover, area, Theme.ControlRadius * DeviceDpi / 96f);
+        int icon = U(18);
+        Icons.PaintSymbol(g, symbol, new RectangleF(area.X + (area.Width - icon) / 2f, area.Y + (area.Height - icon) / 2f, icon, icon), p.Text);
+    }
+
+    private void SetHot(int row, int action)
+    {
+        if (row == _hotRow && action == _hotAction) return;
+        int old = _hotRow;
+        _hotRow = row;
+        _hotAction = action;
+        foreach (int index in (int[])[old, row])
+        {
+            if (index >= 0 && index < _list.Items.Count) _list.Invalidate(_list.Items[index].Bounds);
+        }
+    }
+
+    private void TrackMouse(MouseEventArgs e)
+    {
+        // Col tasto premuto non cambia nulla: il clic che seleziona una riga non deve anche far partire la sua azione
+        if (e.Button != MouseButtons.None) return;
+        var item = _list.GetItemAt(e.X, e.Y);
+        int action = 0;
+        if (item is not null && ShowsActions(item))
+        {
+            var (copy, edit) = ActionRects(item.Bounds);
+            action = copy.Contains(e.Location) ? 1 : edit.Contains(e.Location) ? 2 : 0;
+        }
+        SetHot(item?.Index ?? -1, action);
+    }
+
+    private void ClickAction(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || _hotAction == 0) return;
+        var item = _list.GetItemAt(e.X, e.Y);
+        if (item is null || !ShowsActions(item)) return;
+        var (copy, edit) = ActionRects(item.Bounds);
+        if (_hotAction == 1 && copy.Contains(e.Location)) CopySelected();
+        else if (_hotAction == 2 && edit.Contains(e.Location)) OpenSelected();
     }
 
     // ---- costruzione ----------------------------------------------------------------------
@@ -273,11 +354,10 @@ internal sealed class HistoryForm : Form
     {
         int size = _top.ImageScalingSize.Width;
         var ink = Theme.Current.Text;
-        // Gli elementi allineati a destra si dispongono da destra verso sinistra: il primo aggiunto è il più esterno
-        _top.AddIcon("history.close", Icons.Glyph(GlyphClose, size, ink), Close, "Esc");
-        _top.AddIcon("history.settings", Icons.Glyph(GlyphSettings, size, ink), ShowSettingsPage);
-        _top.AddIcon("history.refresh", Icons.Glyph(GlyphRefresh, size, ink), () => Reload(), "F5");
-        _top.AddIcon("history.openFolder", Icons.Glyph(GlyphFolder, size, ink), () => _app.Execute(AppCommand.OpenFolder));
+        // Gli elementi allineati a destra si dispongono da destra verso sinistra: il primo aggiunto è il più esterno.
+        // Niente pulsanti Chiudi e Aggiorna: il pannello si chiude con Esc o perdendo il fuoco e si aggiorna da solo (F5 resta).
+        _top.AddIcon("history.settings", Icons.Symbol(Symbols.Settings, size, ink), ShowSettingsPage);
+        _top.AddIcon("history.openFolder", Icons.Symbol(Symbols.FolderOpen, size, ink), () => _app.Execute(AppCommand.OpenFolder));
     }
 
     private void BuildMenu()
@@ -319,11 +399,16 @@ internal sealed class HistoryForm : Form
         if (!string.Equals(folder, _folder, StringComparison.OrdinalIgnoreCase))
         {
             _folder = folder;
-            _thumbIndex.Clear();
-            _thumbs.Images.Clear();
+            ClearThumbs();
             Watch(folder);
         }
-        if (_thumbs.Images.Count == 0) AddThumb(CreatePlaceholder(_thumbs.ImageSize));
+        if (_thumbs.Images.Count == 0)
+        {
+            // Una cella vuota: dà solo l'altezza alle righe
+            using var blank = new Bitmap(_thumbs.ImageSize.Width, _thumbs.ImageSize.Height);
+            _thumbs.Images.Add(blank);
+        }
+        _placeholder ??= CreatePlaceholder(_thumbs.ImageSize, _tile, Theme.ControlRadius * DeviceDpi / 96f);
 
         List<FileInfo> files = [];
         try
@@ -355,13 +440,9 @@ internal sealed class HistoryForm : Form
                 Selected = selected.Contains(file.FullName),
             };
             item.SubItems.Add($"{file.LastWriteTime:g}  ·  {FormatSize(file.Length)}");
-            if (_thumbIndex.TryGetValue(file.FullName, out var thumb) && thumb.Stamp == file.LastWriteTimeUtc)
+            item.ImageIndex = 0;
+            if (!_thumbIndex.TryGetValue(file.FullName, out var thumb) || thumb.Stamp != file.LastWriteTimeUtc)
             {
-                item.ImageIndex = thumb.Index;
-            }
-            else
-            {
-                item.ImageIndex = 0;
                 missing.Add((file.FullName, file.LastWriteTimeUtc, item));
             }
             _list.Items.Add(item);
@@ -370,7 +451,10 @@ internal sealed class HistoryForm : Form
 
         _empty.Text = L.T("history.empty", folder);
         _empty.Visible = files.Count == 0;
-        _statusText.Text = L.T("history.count", files.Count) + "  ·  " + folder;
+        _statusText.Text = L.T("history.dropHint");
+        _statusText.ToolTipText = L.T("history.count", files.Count) + "  ·  " + folder;
+        _hotRow = -1;
+        _hotAction = 0;
         Log.Info($"Storico: {files.Count} file in {timer.ElapsedMilliseconds} ms, {missing.Count} miniature da preparare");
 
         if (missing.Count > 0) _ = Task.Run(() => LoadThumbs(missing, token), token);
@@ -380,13 +464,15 @@ internal sealed class HistoryForm : Form
     {
         var timer = Stopwatch.StartNew();
         var size = _thumbs.ImageSize;
+        var tile = _tile;
+        float radius = Theme.ControlRadius * DeviceDpi / 96f;
         foreach (var (path, stamp, item) in work)
         {
             if (token.IsCancellationRequested) return;
             Bitmap? thumb = null;
             try
             {
-                thumb = CreateThumbnail(path, size);
+                thumb = CreateThumbnail(path, size, tile, radius);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
             {
@@ -404,9 +490,9 @@ internal sealed class HistoryForm : Form
                         thumb.Dispose();
                         return;
                     }
-                    int index = AddThumb(thumb);
-                    _thumbIndex[path] = (stamp, index);
-                    if (item.ListView is not null) item.ImageIndex = index;
+                    if (_thumbIndex.TryGetValue(path, out var old)) old.Image.Dispose();
+                    _thumbIndex[path] = (stamp, thumb);
+                    if (item.ListView is not null) _list.Invalidate(item.Bounds);
                 });
             }
             catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
@@ -419,42 +505,54 @@ internal sealed class HistoryForm : Form
         Log.Info($"Storico: {work.Count} miniature in {timer.ElapsedMilliseconds} ms");
     }
 
-    /// <summary>Aggiunge la miniatura alla lista nativa e libera la bitmap; restituisce l'indice.</summary>
-    private int AddThumb(Bitmap bitmap)
+    private void ClearThumbs()
     {
-        _thumbs.Images.Add(bitmap);
-        bitmap.Dispose();
-        return _thumbs.Images.Count - 1;
+        foreach (var (_, image) in _thumbIndex.Values) image.Dispose();
+        _thumbIndex.Clear();
     }
 
-    /// <summary>Miniatura centrata nel riquadro, senza ingrandire le immagini piccole e senza tenere bloccato il file.</summary>
-    private static Bitmap CreateThumbnail(string path, Size box)
+    /// <summary>Il riquadro arrotondato della miniatura al centro della cella, col suo fondo e il bordo sottile.</summary>
+    private static Bitmap CreateTile(Size box, Size tile, float radius, Action<Graphics, Rectangle>? content)
+    {
+        var frame = new Rectangle((box.Width - tile.Width) / 2, (box.Height - tile.Height) / 2, tile.Width, tile.Height);
+        var p = Theme.Current;
+        var result = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(result);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var shape = Theme.RoundRect(new RectangleF(frame.X + 0.5f, frame.Y + 0.5f, frame.Width - 1f, frame.Height - 1f), radius);
+        using (var back = new SolidBrush(p.Field)) g.FillPath(back, shape);
+        if (content is not null)
+        {
+            var state = g.Save();
+            g.SetClip(shape);
+            content(g, frame);
+            g.Restore(state);
+        }
+        using var pen = new Pen(Theme.Blend(p.Border, p.Text, 0.12f));
+        g.DrawPath(pen, shape);
+        return result;
+    }
+
+    /// <summary>Miniatura che riempie il riquadro (le immagini alte mostrano la parte in alto), senza ingrandire quelle piccole
+    /// e senza tenere bloccato il file.</summary>
+    private static Bitmap CreateThumbnail(string path, Size box, Size tile, float radius)
     {
         using var stream = new MemoryStream(File.ReadAllBytes(path));
         using var source = Image.FromStream(stream, false, false);
-        double scale = Math.Min(1.0, Math.Min((double)(box.Width - 2) / source.Width, (double)(box.Height - 2) / source.Height));
-        int w = Math.Max(1, (int)Math.Round(source.Width * scale));
-        int h = Math.Max(1, (int)Math.Round(source.Height * scale));
-        var target = new Rectangle((box.Width - w) / 2, (box.Height - h) / 2, w, h);
-
-        var result = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb);
-        using var g = Graphics.FromImage(result);
-        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.DrawImage(source, target);
-        using var pen = new Pen(Color.FromArgb(60, 0, 0, 0));
-        g.DrawRectangle(pen, target.X - 1, target.Y - 1, target.Width + 1, target.Height + 1);
-        return result;
+        return CreateTile(box, tile, radius, (g, frame) =>
+        {
+            double scale = Math.Min(1.0, Math.Max((double)frame.Width / source.Width, (double)frame.Height / source.Height));
+            int w = Math.Max(1, (int)Math.Round(source.Width * scale));
+            int h = Math.Max(1, (int)Math.Round(source.Height * scale));
+            // Centrata in orizzontale; in verticale centrata se ci sta, altrimenti dall'alto
+            int top = h <= frame.Height ? frame.Y + (frame.Height - h) / 2 : frame.Y;
+            g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(source, new Rectangle(frame.X + (frame.Width - w) / 2, top, w, h));
+        });
     }
 
-    private static Bitmap CreatePlaceholder(Size box)
-    {
-        var result = new Bitmap(box.Width, box.Height, PixelFormat.Format32bppArgb);
-        using var g = Graphics.FromImage(result);
-        using var brush = new SolidBrush(Theme.Current.Field);
-        g.FillRectangle(brush, box.Width / 8, box.Height / 8, box.Width * 3 / 4, box.Height * 3 / 4);
-        return result;
-    }
+    private static Bitmap CreatePlaceholder(Size box, Size tile, float radius) => CreateTile(box, tile, radius, null);
 
     /// <summary>Mentre la finestra è aperta, ogni cambiamento nella cartella fa ricaricare l'elenco (con un piccolo ritardo).</summary>
     private void Watch(string folder)
@@ -671,6 +769,8 @@ internal sealed class HistoryForm : Form
             _closeTimer.Dispose();
             _menu.Dispose();
             _thumbs.Dispose();
+            ClearThumbs();
+            _placeholder?.Dispose();
         }
         base.Dispose(disposing);
     }

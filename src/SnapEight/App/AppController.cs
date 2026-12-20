@@ -452,7 +452,7 @@ internal sealed class AppController : ApplicationContext
         try
         {
             var timer = Stopwatch.StartNew();
-            string text = await WindowsOcr.RecognizeAsync(image, Settings.OcrLanguage);
+            string text = await TextRecognizer.RecognizeAsync(image, Settings);
             Log.Info($"OCR {image.Width}x{image.Height}: {text.Length} caratteri in {timer.ElapsedMilliseconds} ms");
             if (text.Length == 0)
             {

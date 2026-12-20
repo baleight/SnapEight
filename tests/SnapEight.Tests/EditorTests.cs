@@ -229,6 +229,73 @@ public class EditorTests
     }
 
     [Fact]
+    public async Task Ocr_keeps_left_and_right_text_on_the_same_line()
+    {
+        if (WindowsOcr.AvailableLanguages().Count == 0) return;
+
+        using var image = new Bitmap(900, 120);
+        using (var g = Graphics.FromImage(image))
+        {
+            g.Clear(Color.White);
+            using var font = new Font("Segoe UI", 16f, GraphicsUnit.Pixel);
+            g.DrawString("Codice cliente", font, Brushes.Black, 10, 20);
+            g.DrawString("48213", font, Brushes.Black, 760, 20);
+            g.DrawString("Sede operativa", font, Brushes.Black, 10, 70);
+            g.DrawString("Modena", font, Brushes.Black, 760, 70);
+        }
+        string text = await WindowsOcr.RecognizeAsync(image, null);
+        var lines = text.Split(Environment.NewLine);
+        Assert.Equal(2, lines.Length);
+        Assert.Equal("Codice cliente\t48213", lines[0]);
+        Assert.Equal("Sede operativa\tModena", lines[1]);
+    }
+
+    private static OcrLineBox Piece(string text, float x, float y, float height = 12)
+    {
+        var words = new List<OcrWordBox>();
+        foreach (string word in text.Split(' '))
+        {
+            words.Add(new OcrWordBox(word, new RectangleF(x, y, word.Length * 7, height)));
+            x += word.Length * 7 + 5;
+        }
+        return new OcrLineBox(words);
+    }
+
+    [Fact]
+    public void OcrLayout_joins_pieces_at_the_same_height_left_to_right()
+    {
+        // Il motore restituisce prima tutta la colonna sinistra e poi la destra, con le righe un po' sfalsate
+        var rows = OcrLayout.MergeRows([
+            Piece("Codice cliente", 10, 10), Piece("Sede", 10, 30), Piece("Note", 10, 50),
+            Piece("Modena", 300, 32), Piece("48213", 300, 11),
+        ]);
+        Assert.Equal("Codice cliente\t48213" + Environment.NewLine + "Sede\tModena" + Environment.NewLine + "Note", OcrLayout.Text(rows));
+        Assert.False(rows[0].Words[1].AfterGap);
+        Assert.True(rows[0].Words[2].AfterGap);
+    }
+
+    [Fact]
+    public void OcrLayout_keeps_stacked_and_differently_sized_text_apart()
+    {
+        // Righe fitte che si toccano in verticale restano righe; un titolo alto non si unisce al testo piccolo accanto
+        var rows = OcrLayout.MergeRows([
+            Piece("prima riga", 10, 10), Piece("seconda riga", 10, 19),
+            Piece("TITOLO", 300, 100, 40), Piece("sopra", 500, 102), Piece("sotto", 500, 124),
+        ]);
+        Assert.Equal(5, rows.Count);
+        Assert.DoesNotContain("\t", OcrLayout.Text(rows));
+    }
+
+    [Fact]
+    public void TextLayer_copies_columns_with_a_tab()
+    {
+        var layer = new TextLayer(OcrLayout.MergeRows([Piece("Totale", 10, 10), Piece("12,50", 300, 10)]));
+        Assert.Equal("Totale\t12,50", layer.TextToCopy);
+        layer.SelectLine(1);
+        Assert.Equal("Totale\t12,50", layer.SelectedText);
+    }
+
+    [Fact]
     public void Ocr_prepare_pads_tiny_images_and_shrinks_huge_ones()
     {
         using var tiny = new Bitmap(30, 12);

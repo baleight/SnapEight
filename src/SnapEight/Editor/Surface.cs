@@ -416,7 +416,7 @@ internal sealed class Surface : Control
         if (PendingButtons() is not { } buttons) return;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         DrawRoundButton(g, buttons.Confirm, Color.FromArgb(34, 160, 80), confirm: true);
-        DrawRoundButton(g, buttons.Cancel, Theme.Current.Accent, confirm: false);
+        DrawRoundButton(g, buttons.Cancel, Color.FromArgb(205, 43, 43), confirm: false);
         g.SmoothingMode = SmoothingMode.None;
     }
 

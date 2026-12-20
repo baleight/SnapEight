@@ -32,7 +32,7 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 | `Capture/` | `ScreenGrabber`, `WindowFinder`, `CaptureController`, `Overlay/SelectionOverlay` |
 | `Output/` | Destinazioni, modello del nome file, lettura e scrittura immagini, appunti |
 | `Editor/` | `EditorForm`, `Surface`, oggetti (`Drawables.cs`), `UndoStack`, `ImageOps` |
-| `Ocr/` | `WindowsOcr` (Windows.Media.Ocr) |
+| `Ocr/` | `WindowsOcr` (Windows.Media.Ocr), `OcrLayout` (righe come si vedono), `TextRecognizer` (sceglie il motore), `PaddleOcr`, `PaddleModels`, `OcrHardware` (PP-OCRv5) |
 | `Settings/` | `AppSettings` (JSON) e `SettingsForm` |
 
 ## Cose da sapere
@@ -56,6 +56,19 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Ritaglia inverso** (`ToolKind.CutOut`, tasto X, accanto a Ritaglia): toglie una striscia e unisce le due parti (`ImageOps.CutOut`). Il gesto decide la direzione
   (rettangolo più largo che alto = fascia orizzontale), Tab la inverte; gli oggetti tutti dentro la striscia spariscono, gli altri passano da `ImageOps.CutOutPoint`.
   Usa `ReplaceImage` come Ritaglia: un solo passo di cronologia.
+- **Righe dell'OCR:** il motore di Windows spezza una riga dove c'è molto spazio e restituisce i pezzi uno sotto l'altro. `OcrLayout.MergeRows`
+  (logica pura) riunisce i pezzi alla stessa altezza da sinistra a destra; tra un pezzo e l'altro va una tabulazione (`OcrWordBox.AfterGap`), così
+  etichetta e valore restano sulla stessa riga e una tabella si incolla in colonne. Vale per l'OCR dal tray e per "Estrai testo" dell'editor.
+- **Riconoscimento migliorato (PP-OCRv5):** facoltativo, `AppSettings.OcrEnhanced`, interruttore in impostazioni → OCR. Tutti passano da
+  `TextRecognizer`: PP-OCRv5 se attivo e installato, altrimenti (o a ogni errore, o oltre 6000 px di lato) il motore di Windows.
+  I modelli "mobile" ufficiali di PaddlePaddle in ONNX (rilevamento + lettura per la lingua: `PaddleModels.ForLanguage`) si scaricano da Hugging Face
+  a una revisione fissa, in `%LOCALAPPDATA%\SnapEight\OcrModels` (portable: accanto a `settings.json`); valgono solo con dimensione e SHA-256 scritti
+  nel codice, controllati allo scaricamento e a ogni caricamento (`ReadVerified`). Per un modello nuovo: revisione, dimensioni e impronte dei due file.
+  Li esegue l'ONNX Runtime di Windows (`System32\onnxruntime.dll`, `Native/OnnxRuntime.cs`: API C chiamata per indice, come Direct2D): nessuna
+  dipendenza e nessun codice scaricato, quindi vale anche nel pacchetto dello Store. `PaddleOcr` fa tutto senza OpenCV (riquadri orizzontali, niente
+  testo ruotato), legge le righe in parallelo e libera i modelli dopo 90 s. `OcrHardware` dà il riscontro all'utente: stima dal processore prima,
+  prova vera dopo (stessa immagine letta dai due motori). Spento e salvato, i modelli si cancellano. Su un Ryzen 7 3700X: 0,4–0,6 s per schermata
+  contro 0,1 s di Windows.
 - **Evidenziatore, offuscamento e lente** lavorano solo sull'immagine di sfondo, non sugli altri oggetti.
 - **Stili rapidi:** `Style.DefaultPresets` (di fabbrica) e `AppSettings.ToolPresets` (quelli dell'utente). Le anteprime di `PresetPanel`
   disegnano un oggetto campione col suo `Draw`: un nuovo stile o strumento compare corretto senza icone da preparare.
@@ -75,7 +88,7 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Si apre da solo dopo ogni cattura salvata nella cartella, con la cattura
   selezionata (`AppController.Capture` → `ShowHistory(path)`), al posto della notifica "Salvato"; non se tra le destinazioni c'è l'editor. Pannello senza bordo in basso a destra che sale dal bordo
   con un'animazione e si chiude perdendo il fuoco; lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
-  le miniature si preparano in background e restano in cache finché il pannello è aperto. Si importano immagini trascinandole o con Ctrl+V
+  le miniature si preparano in background e restano in cache finché il pannello è aperto. La riga selezionata mostra Copia e Modifica; in basso c'è il suggerimento per importare (numero di catture e cartella nel suggerimento al passaggio del mouse). Si importano immagini trascinandole o con Ctrl+V
   (`Destinations.ImportFile`); se il fuoco va a un'altra finestra col tasto premuto, la chiusura aspetta il rilascio (può essere un trascinamento).
 - **Default:** destinazioni File + Appunti, cursore escluso, cartella `Immagini\SnapEight` (`AppSettings.DefaultOutputFolder`). `AppSettings.DefaultsVersion` + `MigrateDefaults`
   aggiornano una volta le configurazioni vecchie (versione 2: le catture col nome predefinito passano da `Immagini\Screenshots` alla cartella nuova, `CaptureCleanup.MoveOldCaptures`).
@@ -95,15 +108,27 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Trasparenza:** l'editor disegna una scacchiera sotto l'immagine; gli appunti hanno PNG + `CF_DIBV5` a 32 bit con alfa (`ImageWriter.BuildDibV5`,
   pixel trasparenti bianchi per le app che ignorano l'alfa).
 - **PDF:** `Output/PdfWriter.cs`, scritto a mano (una pagina, RGB + `ZLibStream`); è un formato di `ImageWriter` solo in scrittura.
-- **Tema ("scuro professionale"):** `App/Theme.cs` ha le due palette (chiara e scura, accento corallo) e `Theme.Current`; `AppSettings.Theme` è
-  `System | Light | Dark`. `Theme.Apply` chiama `Application.SetColorMode` (controlli standard scuri) e imposta `ThemedRenderer` come renderer
-  globale di barre e menu. Ogni finestra chiama `Theme.StyleWindow` (e `Theme.StyleControls` per pulsanti e caselle) quando si crea:
-  le finestre già aperte non cambiano tema. Niente `SystemColors` nel codice nuovo: si usano i colori di `Theme.Current`.
-  Le impostazioni non hanno più schede: `SettingsPanel` ha la navigazione a sinistra (`NavItem`), in alto nella versione `compact` dello storico,
-  sempre su una riga sola (`FitNavRow`: se non ci sta passa ai nomi brevi `settings.xxxShort` e poi a voci più strette).
-- **Intestazione comune** (`App/PanelHeader.cs`): titolo a sinistra e azioni a destra su una riga sola, in storico, impostazioni dello storico e
-  `SettingsForm` (Annulla e Salva nella riga del titolo, niente barra in fondo; Invio/Ctrl+S salvano, Esc annulla). Pulsanti con testo: `ThemedRenderer.Primary`
-  (pieno d'accento) o `ThemedRenderer.Outlined` (bordo d'accento, per l'OCR: "Estrai testo" solo nell'editor, affianco a "Immagine"). `PanelHeaderTests` controlla che stiano nei 380 px dello storico in italiano e in inglese.
+- **Tema (stile Windows 11):** `App/Theme.cs` ha le due palette (chiara e scura) coi grigi delle app di Windows 11 e `Theme.Current`; l'accento è quello
+  di Windows (`AccentPalette` nel registro: la sfumatura chiara sullo scuro, quella scura sul chiaro; `Theme.AccentFromPalette`, `WithAccent` sceglie
+  testo bianco o nero sopra l'accento). `AppSettings.Theme` è `System | Light | Dark`. `Theme.Apply` chiama `Application.SetColorMode` (controlli standard scuri)
+  e imposta `ThemedRenderer` come renderer globale di barre e menu. Ogni finestra chiama `Theme.StyleWindow` (barra del titolo dello stesso colore della
+  finestra) e `Theme.StyleControls` quando si crea: le finestre già aperte non cambiano tema. Niente `SystemColors`: si usano i colori di `Theme.Current`.
+  Misure: angoli di 4 px per i controlli (`Theme.ControlRadius`), 8 per i pannelli; la voce selezionata ha un fondo appena più chiaro (`Palette.SelectedOn`)
+  e la barretta d'accento (`Theme.AccentBar`), mai il fondo pieno d'accento, che è solo dell'azione principale. I `Button` restano controlli standard:
+  `Theme.StyleButton` ne cambia solo il disegno. Niente Material 3: l'aspetto deve restare quello nativo di Windows.
+- **Icone:** Material Symbols di Google (Outlined, peso 400, Apache 2.0) come tracciati SVG in `Editor/Symbols.cs`, disegnati da `Icons.Symbol`
+  (`SymbolPath` legge M L H V Q T C S Z; niente archi). Nessun font né immagine da distribuire. Per un'icona nuova: copiare il tracciato del file
+  `nome_48px.svg` da `github.com/google/material-design-icons` (`symbols/web/nome/materialsymbolsoutlined`); `SymbolTests` li prova tutti.
+- **Editor:** barra dei comandi in alto (48 px: a sinistra cronologia, strumenti sull'immagine, "Immagine" e "Estrai testo"; a destra Copia, Salva ed esci,
+  "Salva con nome" e l'azione principale "Copia ed esci"), barra delle proprietà (44 px, col nome dello strumento e "Stili rapidi" a destra) e colonna
+  degli strumenti sullo strato del contenuto (`ThemedRenderer.OnLayer`).
+- **Impostazioni:** `SettingsPanel` ha la navigazione a sinistra (`NavItem`), in alto nella versione `compact` dello storico, sempre su una riga sola
+  (`FitNavRow`: se non ci sta passa ai nomi brevi `settings.xxxShort` e poi a voci più strette). Ogni riga è una `SettingCard` (nome e descrizione a sinistra,
+  controllo a destra, o sotto se è largo), le opzioni sì/no sono `ToggleSwitch`; le pagine (`SettingsPage`) dispongono le schede a mano perché i testi vanno
+  a capo. In `SettingsForm` Annulla e Salva stanno in basso a destra; Invio/Ctrl+S salvano, Esc annulla.
+- **Intestazione comune** (`App/PanelHeader.cs`): titolo a sinistra e azioni a destra su una riga sola, nello storico e nelle impostazioni dentro lo storico
+  (lì Annulla e Salva stanno nella riga del titolo). Pulsanti con testo: `ThemedRenderer.Primary` (pieno d'accento) o `ThemedRenderer.Standard`
+  (fondo chiaro e bordo sottile). `PanelHeaderTests` controlla che stiano nei 380 px dello storico in italiano e in inglese.
 - **Aggiornamenti:** `UpdateChecker` legge l'ultima release di `baleight/SnapEight` su GitHub, 20 s dopo l'avvio e al massimo una volta al giorno
   (`CheckForUpdates`, `LastUpdateCheck` in `settings.json`). Se il tag è più recente avvisa dal tray; al clic scarica `SnapEight-Setup-*.exe` e la sua
   firma `.sig` in `%LOCALAPPDATA%\SnapEight\Updates\<guid>`, verifica la firma ECDSA con `UpdateChecker.PublicKey` e solo allora lo avvia con `/SILENT`.

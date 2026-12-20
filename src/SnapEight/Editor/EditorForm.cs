@@ -31,7 +31,8 @@ internal sealed class EditorForm : Form
     private readonly int _iconSize, _toolIconSize;
 
     private ToolStripButton _undo = null!, _redo = null!, _cropAccept = null!, _cropCancel = null!, _shadow = null!, _bold = null!, _italic = null!;
-    private ToolStripButton _lineColor = null!, _accentColor = null!;
+    private ToolStripButton _lineColor = null!, _accentColor = null!, _presets = null!;
+    private ToolStripLabel _toolName = null!;
     private ToolStripSplitButton _fillColor = null!;
     private ToolStripLabel _thicknessLabel = null!, _fontSizeLabel = null!, _sizeLabel = null!, _stepLabel = null!, _cornerLabel = null!, _magnifyLabel = null!;
     private NumericUpDown _thickness = null!, _fontSize = null!, _obfuscateSize = null!, _stepStart = null!, _corner = null!, _magnify = null!;
@@ -58,15 +59,15 @@ internal sealed class EditorForm : Form
         _app = app;
         _title = string.IsNullOrWhiteSpace(title) ? L.T("editor.untitled") : title;
         _filePath = filePath;
-        _iconSize = 24 * DeviceDpi / 96;
-        _toolIconSize = 22 * DeviceDpi / 96;
+        _iconSize = 20 * DeviceDpi / 96;
+        _toolIconSize = 20 * DeviceDpi / 96;
 
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = SystemFonts.MessageBoxFont;
         Icon = app.Tray.AppIcon;
         KeyPreview = true;
         AllowDrop = true;
-        MinimumSize = new Size(800, 530);
+        MinimumSize = new Size(880, 600);
         StartPosition = FormStartPosition.Manual;
 
         Theme.StyleWindow(this);
@@ -125,61 +126,74 @@ internal sealed class EditorForm : Form
 
     private void BuildTopBar()
     {
-        _top.ImageScalingSize = new Size(_iconSize, _iconSize);
+        int U(int value) => value * DeviceDpi / 96;
         var p = Theme.Current;
-        var accent = p.Dark ? Color.FromArgb(70, 200, 120) : Color.FromArgb(0, 140, 60);
-        // L'azione principale è l'unica con il testo: piena, col colore d'accento
-        var copyExit = AddButton(_top, "editor.copyExit", Icons.Glyph(Icons.Accept, _iconSize, p.AccentText), CopyAndExit, "Ctrl+Invio");
-        copyExit.Tag = ThemedRenderer.Primary;
-        copyExit.TextImageRelation = TextImageRelation.ImageBeforeText;
-        copyExit.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
+        Bitmap Icon(string symbol, Color? color = null) => Icons.Symbol(symbol, _iconSize, color ?? _ink);
+        // Barra dei comandi di Windows 11: 48 px, pulsanti alti 32, niente linea sotto
+        _top.ImageScalingSize = new Size(_iconSize, _iconSize);
+        _top.AutoSize = false;
+        _top.Height = U(48);
+        _top.Padding = new Padding(U(10), 0, U(10), 0);
+
+        // A sinistra: cronologia, strumenti sull'immagine, inserimenti
+        _undo = AddButton(_top, "editor.undo", Icon(Symbols.Undo), _surface.Undo, "Ctrl+Z");
+        _redo = AddButton(_top, "editor.redo", Icon(Symbols.Redo), _surface.Redo, "Ctrl+Y");
         _top.Items.Add(new ToolStripSeparator());
-        AddButton(_top, "editor.saveAs", Icons.Glyph(Icons.SaveAs, _iconSize, _ink), () => _ = SaveAsync(true), "Ctrl+Shift+S");
-        AddButton(_top, "editor.saveExit", Icons.Glyph(Icons.SaveExit, _iconSize, _ink), () => _ = SaveThenCloseAsync(), "Ctrl+Shift+Invio");
-        AddButton(_top, "editor.copy", Icons.Glyph(Icons.Copy, _iconSize, _ink), CopyImage, "Ctrl+Shift+C");
-        _top.Items.Add(new ToolStripSeparator());
-        _undo = AddButton(_top, "editor.undo", Icons.Glyph(Icons.Undo, _iconSize, _ink), _surface.Undo, "Ctrl+Z");
-        _redo = AddButton(_top, "editor.redo", Icons.Glyph(Icons.Redo, _iconSize, _ink), _surface.Redo, "Ctrl+Y");
-        _top.Items.Add(new ToolStripSeparator());
-        var crop = AddButton(_top, "editor.crop", Icons.Glyph(Icons.Crop, _iconSize, _ink), () => _surface.Tool = ToolKind.Crop, "C");
+        var crop = AddButton(_top, "editor.crop", Icon(Symbols.Crop), () => _surface.Tool = ToolKind.Crop, "C");
         _toolButtons[ToolKind.Crop] = crop;
-        var cutOut = AddButton(_top, "editor.cutOut", Icons.Glyph(Icons.Cut, _iconSize, _ink), () => _surface.Tool = ToolKind.CutOut, "X");
+        var cutOut = AddButton(_top, "editor.cutOut", Icon(Symbols.Cut), () => _surface.Tool = ToolKind.CutOut, "X");
         _toolButtons[ToolKind.CutOut] = cutOut;
         cutOut.ToolTipText = L.T("editor.cutOutTip");
-        _cropAccept = AddButton(_top, "editor.cropApply", Icons.Glyph(Icons.Accept, _iconSize, accent), ApplyImageTool, "Invio");
-        _cropCancel = AddButton(_top, "editor.cropCancel", Icons.Glyph(Icons.Cancel, _iconSize, p.Accent), CancelImageTool, "Esc");
-        AddButton(_top, "editor.resize", Icons.Glyph(Icons.Resize, _iconSize, _ink), ResizeImage, "Z");
-        AddButton(_top, "editor.rotateLeft", Icons.Glyph(Icons.Rotate, _iconSize, _ink, mirror: true), () => _surface.RotateImage(false), "Ctrl+,");
-        AddButton(_top, "editor.rotateRight", Icons.Glyph(Icons.Rotate, _iconSize, _ink), () => _surface.RotateImage(true), "Ctrl+.");
-        AddButton(_top, "editor.border", Icons.Border(_iconSize, _ink), AddBorder, "Ctrl+B");
-        AddButton(_top, "editor.insertImage", Icons.Glyph(Icons.Picture, _iconSize, _ink), InsertImage);
-        // L'OCR è in evidenza (testo e bordo d'accento), affianco a "Immagine"
-        var ocr = AddButton(_top, "editor.ocr", Icons.Ocr(_iconSize, p.Accent), () => _ = RecognizeTextAsync(), "Ctrl+T");
-        ocr.Tag = ThemedRenderer.Outlined;
-        ocr.TextImageRelation = TextImageRelation.ImageBeforeText;
-        ocr.Padding = new Padding(6 * DeviceDpi / 96, 0, 8 * DeviceDpi / 96, 0);
+        _cropAccept = AddButton(_top, "editor.cropApply", Icon(Symbols.Check, p.Accent), ApplyImageTool, "Invio");
+        _cropCancel = AddButton(_top, "editor.cropCancel", Icon(Symbols.Close, p.Danger), CancelImageTool, "Esc");
+        AddButton(_top, "editor.resize", Icon(Symbols.Resize), ResizeImage, "Z");
+        AddButton(_top, "editor.rotateLeft", Icon(Symbols.RotateLeft), () => _surface.RotateImage(false), "Ctrl+,");
+        AddButton(_top, "editor.rotateRight", Icon(Symbols.RotateRight), () => _surface.RotateImage(true), "Ctrl+.");
+        AddButton(_top, "editor.border", Icon(Symbols.Border), AddBorder, "Ctrl+B");
+        _top.Items.Add(new ToolStripSeparator());
+        var insert = AddButton(_top, "editor.insertImage", Icon(Symbols.Image), InsertImage);
+        var ocr = AddButton(_top, "editor.ocr", Icon(Symbols.TextScan), () => _ = RecognizeTextAsync(), "Ctrl+T");
 
-        // Barra compatta: solo icone (il nome è nel suggerimento), un po' di aria attorno
-        _top.Padding = new Padding(6 * DeviceDpi / 96, 4 * DeviceDpi / 96, 6 * DeviceDpi / 96, 4 * DeviceDpi / 96);
+        // A destra (il primo aggiunto è il più esterno): l'azione principale piena d'accento, poi i salvataggi
+        var copyExit = AddButton(_top, "editor.copyExit", Icon(Symbols.Check, p.AccentText), CopyAndExit, "Ctrl+Invio");
+        copyExit.Tag = ThemedRenderer.Primary;
+        copyExit.DisplayStyle = ToolStripItemDisplayStyle.Text;
+        var saveAs = AddButton(_top, "editor.saveAs", Icon(Symbols.SaveAs), () => _ = SaveAsync(true), "Ctrl+Shift+S");
+        saveAs.Tag = ThemedRenderer.Standard;
+        saveAs.DisplayStyle = ToolStripItemDisplayStyle.Text;
+        var saveExit = AddButton(_top, "editor.saveExit", Icon(Symbols.Save), () => _ = SaveThenCloseAsync(), "Ctrl+Shift+Invio");
+        var copy = AddButton(_top, "editor.copy", Icon(Symbols.Copy), CopyImage, "Ctrl+Shift+C");
+        ToolStripButton[] right = [copyExit, saveAs, saveExit, copy], withText = [insert, ocr, copyExit, saveAs];
+
         foreach (var button in _top.Items.OfType<ToolStripButton>())
         {
-            button.Margin = new Padding(1, 0, 1, 0);
-            if (ReferenceEquals(button, copyExit) || ReferenceEquals(button, ocr)) continue;
-            button.DisplayStyle = ToolStripItemDisplayStyle.Image;
-            button.Padding = new Padding(4 * DeviceDpi / 96);
+            bool text = withText.Contains(button);
+            button.Margin = new Padding(U(2), U(8), U(2), U(8));
+            button.TextImageRelation = TextImageRelation.ImageBeforeText;
+            if (right.Contains(button)) button.Alignment = ToolStripItemAlignment.Right;
+            if (!text) button.DisplayStyle = ToolStripItemDisplayStyle.Image;
+            button.Padding = text ? new Padding(U(8), 0, U(10), 0) : new Padding(U(5), 0, U(5), 0);
         }
+        copyExit.Padding = saveAs.Padding = new Padding(U(12), 0, U(12), 0);
     }
 
     private void BuildToolBar()
     {
+        // Colonna degli strumenti: 48 px sullo strato del contenuto, pulsanti di 34 px (quindici strumenti in 600 px di finestra)
+        int side = 34 * DeviceDpi / 96, gap = 7 * DeviceDpi / 96;
         _toolBar.ImageScalingSize = new Size(_toolIconSize, _toolIconSize);
+        _toolBar.Tag = ThemedRenderer.OnLayer;
+        _toolBar.AutoSize = false;
+        _toolBar.Width = side + gap * 2;
+        _toolBar.Padding = new Padding(0, gap, 0, 0);
         foreach (var (tool, key) in Tools)
         {
             var kind = tool;
             var button = AddButton(_toolBar, "tool." + tool, ToolIcon(tool), () => OnToolClick(kind),
                 key == Keys.Escape ? "Esc" : key.ToString(), showText: false);
-            button.Margin = new Padding(2);
-            button.Padding = new Padding(3 * DeviceDpi / 96);
+            button.AutoSize = false;
+            button.Size = new Size(side, side);
+            button.Margin = new Padding(gap, 0, gap - 1, 1);
             if (Style.HasPresets(tool)) button.ToolTipText += Environment.NewLine + L.T("preset.tip");
             // ToolStripButton non genera Click col tasto destro: il pannello degli stili si apre qui
             button.MouseDown += (_, e) => _rightClick = e.Button == MouseButtons.Right;
@@ -191,12 +205,18 @@ internal sealed class EditorForm : Form
         }
     }
 
-    /// <param name="active">Lo strumento attivo ha il fondo d'accento: l'icona prende il colore del testo su accento.</param>
-    private Bitmap ToolIcon(ToolKind tool, string stepLabel = "1", bool active = false)
+    private Bitmap ToolIcon(ToolKind tool, string stepLabel = "1")
     {
-        var ink = active ? Theme.Current.AccentText : _ink;
-        var icon = Icons.Tool(tool, _toolIconSize, ink, stepLabel);
-        return Style.HasPresets(tool) ? Icons.MarkCorner(icon, ink) : icon;
+        var icon = Icons.Tool(tool, _toolIconSize, _ink, stepLabel);
+        return Style.HasPresets(tool) ? Icons.MarkCorner(icon, _ink) : icon;
+    }
+
+    /// <summary>Il nome di uno strumento senza le istruzioni tra parentesi del suggerimento.</summary>
+    private static string ToolName(ToolKind tool)
+    {
+        string name = L.T(tool switch { ToolKind.Crop => "editor.crop", ToolKind.CutOut => "editor.cutOut", ToolKind.Image => "editor.insertImage", _ => "tool." + tool });
+        int extra = name.IndexOf(" (", StringComparison.Ordinal);
+        return extra > 0 ? name[..extra] : name;
     }
 
     /// <summary>Clic su uno strumento: lo sceglie; se è già attivo o col tasto destro apre gli stili rapidi. Il timbro apre il selettore.</summary>
@@ -221,7 +241,7 @@ internal sealed class EditorForm : Form
 
     private NumericUpDown AddNumber(string labelKey, int min, int max, Action<int> changed, out ToolStripLabel label, out ToolStripControlHost host)
     {
-        label = new ToolStripLabel(L.T(labelKey));
+        label = new ToolStripLabel(L.T(labelKey)) { Tag = ThemedRenderer.Muted };
         var box = new NumericUpDown { Minimum = min, Maximum = max, Width = 52 * DeviceDpi / 96 };
         box.ValueChanged += (_, _) =>
         {
@@ -248,9 +268,21 @@ internal sealed class EditorForm : Form
 
     private void BuildPropertyBar()
     {
-        int size = 18 * DeviceDpi / 96;
+        // Barra delle proprietà: 44 px sullo strato del contenuto, col nome dello strumento in evidenza a sinistra
+        int size = 20 * DeviceDpi / 96;
         _props.ImageScalingSize = new Size(size, size);
-        _props.MinimumSize = new Size(0, 30 * DeviceDpi / 96);
+        _props.Tag = ThemedRenderer.OnLayer;
+        _props.AutoSize = false;
+        _props.Height = 44 * DeviceDpi / 96;
+        _props.Padding = new Padding(14 * DeviceDpi / 96, 0, 12 * DeviceDpi / 96, 0);
+        _toolName = new ToolStripLabel
+        {
+            Font = new Font(Font, FontStyle.Bold),
+            AutoSize = false,
+            Width = 110 * DeviceDpi / 96,
+            TextAlign = ContentAlignment.MiddleLeft,
+        };
+        _props.Items.Add(_toolName);
 
         _lineColor = new ToolStripButton(L.T("prop.line")) { DisplayStyle = ToolStripItemDisplayStyle.ImageAndText };
         _lineColor.Click += (_, _) => PickColor(CurrentStyle().Line, false, c => _surface.ChangeStyle("line", s => s.Line = c));
@@ -329,6 +361,24 @@ internal sealed class EditorForm : Form
             _surface.Invalidate();
             UpdateUi();
         }, out _stepLabel, out _stepHost);
+
+        // A destra: gli stili rapidi dello strumento (lo stesso pannello del secondo clic sullo strumento)
+        _presets = new ToolStripButton(L.T("preset.title")) { Alignment = ToolStripItemAlignment.Right, Tag = ThemedRenderer.Standard, AutoToolTip = false };
+        _presets.Click += (_, _) =>
+        {
+            var tool = PresetTarget();
+            if (Style.HasPresets(tool)) ShowPresetPanel(tool);
+        };
+        _props.Items.Add(_presets);
+
+        int v = 8 * DeviceDpi / 96, h = 8 * DeviceDpi / 96;
+        foreach (ToolStripItem item in _props.Items)
+        {
+            if (item is not (ToolStripButton or ToolStripSplitButton)) continue;
+            item.Margin = new Padding(2, v, 2, v);
+            if (item is ToolStripButton) item.Padding = new Padding(h / 2, 0, h / 2, 0);
+        }
+        _presets.Padding = new Padding(h, 0, h, 0);
     }
 
     private void BuildStatusBar()
@@ -353,6 +403,8 @@ internal sealed class EditorForm : Form
             else if (_zoom.SelectedIndex >= 0) _surface.Zoom = ZoomLevels[_zoom.SelectedIndex] / 100f;
             _surface.Focus();
         };
+        _status.AutoSize = false;
+        _status.Height = 28 * DeviceDpi / 96;
         _status.Items.AddRange([_sizeStatus, _message, new ToolStripStatusLabel("Zoom"), _zoom]);
     }
 
@@ -434,16 +486,11 @@ internal sealed class EditorForm : Form
             _obfuscateSize.Value = Math.Clamp(style.Mode == ObfuscateMode.Pixelate ? style.PixelSize : style.BlurRadius, 2, 60);
             _stepStart.Value = Math.Clamp(_surface.StepStart, 0, 999);
 
-            foreach (var (tool, button) in _toolButtons)
-            {
-                bool active = tool == _surface.Tool;
-                if (button.Checked == active) continue;
-                button.Checked = active;
-                button.Image?.Dispose();
-                button.Image = tool is ToolKind.Crop or ToolKind.CutOut
-                    ? Icons.Glyph(tool == ToolKind.Crop ? Icons.Crop : Icons.Cut, _iconSize, active ? Theme.Current.AccentText : _ink)
-                    : ToolIcon(tool, _stepIconLabel.Length > 0 ? _stepIconLabel : "1", active);
-            }
+            // Lo strumento attivo si riconosce dal fondo e dalla barretta d'accento: l'icona non cambia colore
+            foreach (var (tool, button) in _toolButtons) button.Checked = tool == _surface.Tool;
+            var shown = PresetTarget();
+            _toolName.Text = ToolName(shown);
+            _presets.Visible = Style.HasPresets(shown);
             _undo.Enabled = _surface.CanUndo;
             _redo.Enabled = _surface.CanRedo;
             _cropAccept.Visible = _cropCancel.Visible = _surface.Tool is ToolKind.Crop or ToolKind.CutOut;
@@ -455,7 +502,7 @@ internal sealed class EditorForm : Form
             {
                 _stepIconLabel = next;
                 _toolButtons[ToolKind.Step].Image?.Dispose();
-                _toolButtons[ToolKind.Step].Image = ToolIcon(ToolKind.Step, next, _surface.Tool == ToolKind.Step);
+                _toolButtons[ToolKind.Step].Image = ToolIcon(ToolKind.Step, next);
             }
 
             _sizeStatus.Text = $"{_surface.Image.Width} × {_surface.Image.Height} px";
@@ -853,7 +900,7 @@ internal sealed class EditorForm : Form
         try
         {
             using var copy = new Bitmap(_surface.Image);
-            var lines = await WindowsOcr.RecognizeLinesAsync(copy, _app.Settings.OcrLanguage);
+            var lines = await TextRecognizer.RecognizeLinesAsync(copy, _app.Settings);
             if (IsDisposed) return;
             var layer = new TextLayer(lines);
             if (layer.Count == 0)

@@ -1,40 +1,43 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Globalization;
+using SnapEight.App;
 
 namespace SnapEight.Editor;
 
-/// <summary>Icone disegnate a runtime: nessun file immagine da distribuire e nitide a ogni DPI.</summary>
+/// <summary>
+/// Icone disegnate a runtime dai tracciati di <see cref="Symbols"/> (Material Symbols Outlined):
+/// nessun file immagine né font da distribuire, e nitide a ogni DPI.
+/// </summary>
 internal static class Icons
 {
-    private static readonly string GlyphFont = FontExists("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
+    /// <summary>Lato della griglia dei tracciati.</summary>
+    private const float Grid = 960f;
 
-    /// <summary>Salva ed esci (dischetto con la freccia verso il basso).</summary>
-    public const string SaveExit = "\uE78C";
-
-    /// <summary>Forbici: ritaglia inverso.</summary>
-    public const string Cut = "\uE8C6";
-
-    public const string Accept = "", Cancel = "", Save = "", SaveAs = "", Copy = "",
-        Undo = "", Redo = "", Crop = "", Rotate = "", Resize = "";
-
-    private static bool FontExists(string name)
-    {
-        using var font = new Font(name, 10f);
-        return font.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>Un simbolo del font di icone di Windows.</summary>
-    public static Bitmap Glyph(string glyph, int size, Color color, bool mirror = false)
+    /// <summary>Un'icona di <see cref="Symbols"/> in un quadrato di <paramref name="size"/> pixel.</summary>
+    public static Bitmap Symbol(string data, int size, Color color, bool mirror = false)
     {
         var bitmap = new Bitmap(size, size);
         using var g = Graphics.FromImage(bitmap);
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        using var font = new Font(GlyphFont, size * 0.72f, GraphicsUnit.Pixel);
-        using var brush = new SolidBrush(color);
-        using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString(glyph, font, brush, new RectangleF(0, 0, size, size), format);
+        PaintSymbol(g, data, new RectangleF(0, 0, size, size), color);
         if (mirror) bitmap.RotateFlip(RotateFlipType.RotateNoneFlipX);
         return bitmap;
+    }
+
+    /// <summary>Disegna un'icona dentro <paramref name="box"/> (quadrato), senza passare da una bitmap.</summary>
+    public static void PaintSymbol(Graphics g, string data, RectangleF box, Color color)
+    {
+        using var path = SymbolPath.Parse(data);
+        float scale = Math.Min(box.Width, box.Height) / Grid;
+        // La griglia va da y = -960 (in alto) a y = 0 (in basso)
+        using var matrix = new Matrix(scale, 0, 0, scale, box.X, box.Y + Grid * scale);
+        path.Transform(matrix);
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        using var brush = new SolidBrush(color);
+        g.FillPath(brush, path);
+        g.Restore(state);
     }
 
     /// <summary>Icona disegnata con una funzione, su una griglia 0..1.</summary>
@@ -48,46 +51,36 @@ internal static class Icons
         return bitmap;
     }
 
-    public static Bitmap Border(int size, Color color) => Draw(size, (g, s) =>
-    {
-        using var pen = new Pen(color, s * 0.14f);
-        g.DrawRectangle(pen, s * 0.18f, s * 0.18f, s * 0.64f, s * 0.64f);
-    });
-
-    public static Bitmap Ocr(int size, Color color) => Draw(size, (g, s) =>
-    {
-        using var pen = new Pen(color, Math.Max(1f, s * 0.06f)) { DashStyle = DashStyle.Dash };
-        g.DrawRectangle(pen, s * 0.1f, s * 0.14f, s * 0.8f, s * 0.72f);
-        using var font = new Font("Segoe UI", s * 0.5f, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var brush = new SolidBrush(color);
-        using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        g.DrawString("T", font, brush, new RectangleF(0, 0, s, s), format);
-    });
-
+    /// <summary>Il campione di un colore: quadrato con gli angoli arrotondati e un bordo sottile.</summary>
     public static Bitmap ColorSwatch(int size, Color color, bool outlineOnly) => Draw(size, (g, s) =>
     {
-        var rect = new RectangleF(s * 0.12f, s * 0.12f, s * 0.76f, s * 0.76f);
+        var rect = new RectangleF(0.5f, 0.5f, s - 1f, s - 1f);
+        float radius = s * 0.2f;
+        using var shape = Theme.RoundRect(rect, radius);
         if (color.A == 0)
         {
-            g.FillRectangle(Brushes.White, rect);
-            using var red = new Pen(Color.Red, Math.Max(1f, s * 0.08f));
+            g.FillPath(Brushes.White, shape);
+            var clip = g.Save();
+            g.SetClip(shape);
+            using var red = new Pen(Color.FromArgb(229, 72, 77), Math.Max(1.5f, s * 0.09f));
             g.DrawLine(red, rect.Left, rect.Bottom, rect.Right, rect.Top);
+            g.Restore(clip);
         }
         else if (outlineOnly)
         {
-            using var pen = new Pen(color, s * 0.2f);
-            g.DrawRectangle(pen, rect.X + s * 0.1f, rect.Y + s * 0.1f, rect.Width - s * 0.2f, rect.Height - s * 0.2f);
+            float w = s * 0.2f;
+            using var inner = Theme.RoundRect(RectangleF.Inflate(rect, -w / 2, -w / 2), Math.Max(1f, radius - w / 2));
+            using var pen = new Pen(color, w);
+            g.DrawPath(pen, inner);
         }
         else
         {
             using var brush = new SolidBrush(color);
-            g.FillRectangle(brush, rect);
+            g.FillPath(brush, shape);
         }
-        g.SmoothingMode = SmoothingMode.None;
-        g.DrawRectangle(Pens.Gray, rect.X, rect.Y, rect.Width, rect.Height);
+        using var border = new Pen(Color.FromArgb(120, 128, 128, 128));
+        g.DrawPath(border, shape);
     });
-
-    public const string Picture = "";
 
     /// <summary>Un triangolino nell'angolo in basso a destra: lo strumento ha un pannello di stili rapidi.</summary>
     public static Bitmap MarkCorner(Bitmap icon, Color color)
@@ -100,101 +93,187 @@ internal static class Icons
         return icon;
     }
 
-    /// <summary>L'icona di uno strumento di disegno; per il numero di passo mostra il prossimo numero (o lettera).</summary>
-    public static Bitmap Tool(ToolKind tool, int size, Color color, string stepLabel = "1") => Draw(size, (g, s) =>
+    /// <summary>Il tracciato dell'icona di uno strumento.</summary>
+    public static string ToolSymbol(ToolKind tool) => tool switch
     {
-        using var pen = new Pen(color, Math.Max(1.5f, s * 0.08f)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        ToolKind.Select => Symbols.Select,
+        ToolKind.Rect => Symbols.Rectangle,
+        ToolKind.Ellipse => Symbols.Circle,
+        ToolKind.Line => Symbols.Line,
+        ToolKind.Arrow => Symbols.Arrow,
+        ToolKind.Polyline => Symbols.Polyline,
+        ToolKind.Freehand => Symbols.Gesture,
+        ToolKind.Text => Symbols.Title,
+        ToolKind.Bubble => Symbols.Bubble,
+        ToolKind.Step => Symbols.Circle,
+        ToolKind.Highlight => Symbols.Highlighter,
+        ToolKind.Obfuscate => Symbols.Blur,
+        ToolKind.Magnifier => Symbols.ZoomIn,
+        ToolKind.Brace => Symbols.Braces,
+        ToolKind.Stamp => Symbols.Mood,
+        ToolKind.Crop => Symbols.Crop,
+        ToolKind.CutOut => Symbols.Cut,
+        _ => Symbols.Select,
+    };
+
+    /// <summary>L'icona di uno strumento; per il numero di passo mostra il prossimo numero (o lettera) dentro il cerchio.</summary>
+    public static Bitmap Tool(ToolKind tool, int size, Color color, string stepLabel = "1")
+    {
+        var bitmap = Symbol(ToolSymbol(tool), size, color);
+        if (tool != ToolKind.Step) return bitmap;
+        using var g = Graphics.FromImage(bitmap);
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using var font = new Font("Segoe UI", size * (stepLabel.Length > 1 ? 0.36f : 0.5f), FontStyle.Bold, GraphicsUnit.Pixel);
         using var brush = new SolidBrush(color);
         using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-        var box = new RectangleF(s * 0.15f, s * 0.22f, s * 0.7f, s * 0.56f);
-        switch (tool)
+        g.DrawString(stepLabel, font, brush, new RectangleF(0, 0, size, size), format);
+        return bitmap;
+    }
+}
+
+/// <summary>
+/// Legge il tracciato di un SVG (attributo <c>d</c>) e ne fa un <see cref="GraphicsPath"/>. Comandi M L H V Q T C S Z,
+/// assoluti e relativi: sono quelli che usano i Material Symbols. Gli archi (A) non servono e non sono gestiti.
+/// </summary>
+internal static class SymbolPath
+{
+    /// <exception cref="FormatException">Il tracciato usa un comando non gestito o è scritto male.</exception>
+    public static GraphicsPath Parse(string data)
+    {
+        // Riempimento "non zero", il predefinito degli SVG: i contorni interni girano al contrario e restano vuoti
+        var path = new GraphicsPath(FillMode.Winding);
+        try
         {
-            case ToolKind.Select:
-                g.FillPolygon(brush, new[]
-                {
-                    new PointF(s * 0.28f, s * 0.12f), new PointF(s * 0.28f, s * 0.78f), new PointF(s * 0.44f, s * 0.62f),
-                    new PointF(s * 0.56f, s * 0.88f), new PointF(s * 0.66f, s * 0.83f), new PointF(s * 0.54f, s * 0.58f), new PointF(s * 0.76f, s * 0.58f),
-                });
-                break;
-            case ToolKind.Rect: g.DrawRectangle(pen, box.X, box.Y, box.Width, box.Height); break;
-            case ToolKind.Ellipse: g.DrawEllipse(pen, box); break;
-            case ToolKind.Line: g.DrawLine(pen, s * 0.18f, s * 0.82f, s * 0.82f, s * 0.18f); break;
-            case ToolKind.Arrow:
-                g.DrawLine(pen, s * 0.18f, s * 0.82f, s * 0.8f, s * 0.2f);
-                g.DrawLines(pen, [new PointF(s * 0.48f, s * 0.2f), new PointF(s * 0.8f, s * 0.2f), new PointF(s * 0.8f, s * 0.52f)]);
-                break;
-            case ToolKind.Freehand:
-                g.DrawBezier(pen, s * 0.12f, s * 0.7f, s * 0.35f, s * 0.05f, s * 0.6f, s * 1.0f, s * 0.88f, s * 0.3f);
-                break;
-            case ToolKind.Text:
-                using (var font = new Font("Segoe UI", s * 0.72f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("T", font, brush, new RectangleF(0, 0, s, s), format);
-                break;
-            case ToolKind.Bubble:
-                using (var path = new GraphicsPath())
-                {
-                    var b = new RectangleF(s * 0.12f, s * 0.16f, s * 0.76f, s * 0.48f);
-                    path.AddLines(new[]
-                    {
-                        new PointF(b.Left, b.Top), new PointF(b.Right, b.Top), new PointF(b.Right, b.Bottom), new PointF(s * 0.5f, b.Bottom),
-                        new PointF(s * 0.3f, s * 0.88f), new PointF(s * 0.34f, b.Bottom), new PointF(b.Left, b.Bottom),
-                    });
-                    path.CloseFigure();
-                    g.DrawPath(pen, path);
-                }
-                break;
-            case ToolKind.Step:
-                using (var red = new SolidBrush(Color.FromArgb(170, 0, 0))) g.FillEllipse(red, s * 0.1f, s * 0.1f, s * 0.8f, s * 0.8f);
-                using (var font = new Font("Segoe UI", s * (stepLabel.Length > 1 ? 0.4f : 0.5f), FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString(stepLabel, font, Brushes.White, new RectangleF(0, 0, s, s), format);
-                break;
-            case ToolKind.Polyline:
-                g.DrawLines(pen, [new PointF(s * 0.12f, s * 0.8f), new PointF(s * 0.36f, s * 0.3f), new PointF(s * 0.6f, s * 0.72f), new PointF(s * 0.86f, s * 0.22f)]);
-                g.FillEllipse(brush, s * 0.06f, s * 0.74f, s * 0.14f, s * 0.14f);
-                break;
-            case ToolKind.Magnifier:
-                g.DrawEllipse(pen, s * 0.14f, s * 0.12f, s * 0.52f, s * 0.52f);
-                using (var handle = new Pen(color, Math.Max(2.5f, s * 0.16f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    g.DrawLine(handle, s * 0.62f, s * 0.6f, s * 0.86f, s * 0.84f);
-                g.DrawLine(pen, s * 0.3f, s * 0.38f, s * 0.5f, s * 0.38f);
-                g.DrawLine(pen, s * 0.4f, s * 0.28f, s * 0.4f, s * 0.48f);
-                break;
-            case ToolKind.Brace:
-                using (var path = new GraphicsPath())
-                {
-                    float l = s * 0.34f, r = s * 0.66f, m = s * 0.5f, t = s * 0.1f, b = s * 0.9f, c = s * 0.5f, q = s * 0.12f;
-                    path.AddBezier(l, t, m, t, m, t, m, t + q);
-                    path.AddLine(m, t + q, m, c - q);
-                    path.AddBezier(m, c - q, m, c, m, c, r, c);
-                    path.AddBezier(r, c, m, c, m, c, m, c + q);
-                    path.AddLine(m, c + q, m, b - q);
-                    path.AddBezier(m, b - q, m, b, m, b, l, b);
-                    g.DrawPath(pen, path);
-                }
-                break;
-            case ToolKind.Stamp:
-                g.DrawEllipse(pen, s * 0.12f, s * 0.12f, s * 0.76f, s * 0.76f);
-                g.FillEllipse(brush, s * 0.33f, s * 0.34f, s * 0.1f, s * 0.12f);
-                g.FillEllipse(brush, s * 0.57f, s * 0.34f, s * 0.1f, s * 0.12f);
-                g.DrawArc(pen, s * 0.3f, s * 0.36f, s * 0.4f, s * 0.32f, 20, 140);
-                break;
-            case ToolKind.Highlight:
-                using (var yellow = new SolidBrush(Color.FromArgb(255, 235, 60))) g.FillRectangle(yellow, s * 0.1f, s * 0.3f, s * 0.8f, s * 0.4f);
-                using (var font = new Font("Segoe UI", s * 0.42f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    g.DrawString("ab", font, Brushes.Black, new RectangleF(0, 0, s, s), format);
-                break;
-            case ToolKind.Obfuscate:
-                g.SmoothingMode = SmoothingMode.None;
-                float cell = s * 0.2f;
-                for (int y = 0; y < 3; y++)
-                {
-                    for (int x = 0; x < 4; x++)
-                    {
-                        using var shade = new SolidBrush(Color.FromArgb((x + y) % 2 == 0 ? 220 : 90, color));
-                        g.FillRectangle(shade, s * 0.1f + x * cell, s * 0.2f + y * cell, cell, cell);
-                    }
-                }
-                break;
+            Read(data, path);
+            return path;
         }
-    });
+        catch
+        {
+            path.Dispose();
+            throw;
+        }
+    }
+
+    private static void Read(string d, GraphicsPath path)
+    {
+        int i = 0;
+        char command = ' ', previous = ' ';
+        PointF current = default, start = default, control = default;
+
+        float Number()
+        {
+            while (i < d.Length && (char.IsWhiteSpace(d[i]) || d[i] == ',')) i++;
+            int from = i;
+            if (i < d.Length && d[i] is '-' or '+') i++;
+            while (i < d.Length && char.IsAsciiDigit(d[i])) i++;
+            if (i < d.Length && d[i] == '.')
+            {
+                i++;
+                while (i < d.Length && char.IsAsciiDigit(d[i])) i++;
+            }
+            if (!float.TryParse(d.AsSpan(from, i - from), NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
+                throw new FormatException($"Numero non valido alla posizione {from} del tracciato");
+            return value;
+        }
+        PointF Point(bool relative)
+        {
+            float x = Number(), y = Number();
+            return relative ? new PointF(current.X + x, current.Y + y) : new PointF(x, y);
+        }
+        // Curva quadratica come cubica: i due punti di controllo stanno a due terzi verso quello della quadratica
+        void Quadratic(PointF c, PointF end)
+        {
+            path.AddBezier(current,
+                new PointF(current.X + (c.X - current.X) * 2 / 3, current.Y + (c.Y - current.Y) * 2 / 3),
+                new PointF(end.X + (c.X - end.X) * 2 / 3, end.Y + (c.Y - end.Y) * 2 / 3), end);
+            control = c;
+            current = end;
+        }
+        PointF Reflected() => new(2 * current.X - control.X, 2 * current.Y - control.Y);
+
+        while (true)
+        {
+            while (i < d.Length && (char.IsWhiteSpace(d[i]) || d[i] == ',')) i++;
+            if (i >= d.Length) break;
+            if (char.IsAsciiLetter(d[i]))
+            {
+                command = d[i++];
+                if (command is 'Z' or 'z')
+                {
+                    path.CloseFigure();
+                    current = start;
+                    previous = 'Z';
+                    continue;
+                }
+            }
+            else if (command == ' ') throw new FormatException("Il tracciato non comincia con un comando");
+
+            bool relative = char.IsAsciiLetterLower(command);
+            char op = char.ToUpperInvariant(command);
+            switch (op)
+            {
+                case 'M':
+                    current = start = Point(relative);
+                    path.StartFigure();
+                    // Le coppie che seguono un "sposta" sono linee
+                    command = relative ? 'l' : 'L';
+                    break;
+                case 'L':
+                {
+                    var end = Point(relative);
+                    path.AddLine(current, end);
+                    current = end;
+                    break;
+                }
+                case 'H':
+                {
+                    float x = Number();
+                    var end = new PointF(relative ? current.X + x : x, current.Y);
+                    path.AddLine(current, end);
+                    current = end;
+                    break;
+                }
+                case 'V':
+                {
+                    float y = Number();
+                    var end = new PointF(current.X, relative ? current.Y + y : y);
+                    path.AddLine(current, end);
+                    current = end;
+                    break;
+                }
+                case 'Q':
+                {
+                    var c = Point(relative);
+                    Quadratic(c, Point(relative));
+                    break;
+                }
+                case 'T':
+                {
+                    var c = previous is 'Q' or 'T' ? Reflected() : current;
+                    Quadratic(c, Point(relative));
+                    break;
+                }
+                case 'C':
+                {
+                    PointF c1 = Point(relative), c2 = Point(relative), end = Point(relative);
+                    path.AddBezier(current, c1, c2, end);
+                    control = c2;
+                    current = end;
+                    break;
+                }
+                case 'S':
+                {
+                    var c1 = previous is 'C' or 'S' ? Reflected() : current;
+                    PointF c2 = Point(relative), end = Point(relative);
+                    path.AddBezier(current, c1, c2, end);
+                    control = c2;
+                    current = end;
+                    break;
+                }
+                default:
+                    throw new FormatException($"Comando «{command}» non gestito nel tracciato");
+            }
+            previous = op;
+        }
+    }
 }

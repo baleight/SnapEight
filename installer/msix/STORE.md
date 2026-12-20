@@ -36,8 +36,9 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 > global hotkeys (RegisterHotKey) such as Print Screen; capture the screen and individual windows with GDI (BitBlt) and
 > show a full-screen selection overlay across all monitors; run in the notification area (tray icon) and start with
 > Windows through the declared StartupTask; save captures to the user's Pictures folder and move expired captures to the
-> Recycle Bin. None of these are available to a sandboxed app. The app makes no network connections and does not update
-> itself: updates come only from the Microsoft Store.
+> Recycle Bin. None of these are available to a sandboxed app. The app does not update itself (updates come only from the
+> Microsoft Store) and its only network use is optional: if the user turns on "Enhanced recognition" in the settings, it
+> downloads OCR model files (data, no code) from huggingface.co and runs them with the ONNX Runtime that ships with Windows.
 
 ## 4. Note per la certificazione
 
@@ -75,6 +76,7 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 > TESTO (OCR)
 > • Le parole riconosciute si evidenziano nell'immagine: trascina per selezionarle e copiale
 > • Usa il motore OCR di Windows: funziona offline, niente viaggia in rete
+> • Riconoscimento migliorato facoltativo (PP-OCRv5): i modelli si scaricano una volta, poi resta tutto sul PC
 >
 > STORICO CATTURE
 > • Un clic sull'icona nel tray: le ultime catture con miniature, da aprire, copiare o trascinare in altre app
@@ -130,6 +132,7 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 > TEXT (OCR)
 > • Recognized words are highlighted on the image: drag to select them and copy
 > • Uses the Windows OCR engine: works offline, nothing is sent over the network
+> • Optional enhanced recognition (PP-OCRv5): the models are downloaded once, then everything stays on the PC
 >
 > CAPTURE HISTORY
 > • One click on the tray icon: your latest captures with thumbnails, to open, copy or drag into other apps

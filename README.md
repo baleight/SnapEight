@@ -34,6 +34,7 @@
 **Testo (OCR)**
 - Le parole riconosciute si evidenziano nell'immagine: trascina per selezionarle, Ctrl+C per copiarle
 - Usa il motore OCR integrato in Windows: funziona offline, niente viaggia in rete
+- Facoltativo: **riconoscimento migliorato con PP-OCRv5** (Impostazioni → OCR). Scarica 12 MB di modelli, li prova sul tuo PC e ti dice quanto è veloce; legge meglio testo piccolo, percorsi e codici, ma è più lento
 
 **Storico Catture**
 - Clic sull'icona del tray: le ultime catture con miniature, apri, copia, trascina in altre app
@@ -89,6 +90,21 @@ SnapEight.exe --region | --window | --activewindow | --fullscreen | --monitor N|
 SnapEight.exe --file immagine.png | --clipboard | --history | --settings | --exit
 ```
 
+## Perché C# e non Rust
+
+Per capire se Rust sarebbe stato più veloce ho riscritto in Rust la parte in cui la velocità conta di più, l'overlay di selezione
+(cattura dei monitor, finestra a tutto schermo, primo disegno), e ho misurato le due versioni sullo stesso PC con due monitor Full HD.
+
+<p align="center">
+  <img src="docs/overlay-winforms-vs-rust.svg" width="720" alt="Tempo per mostrare l'overlay, mediana in millisecondi. Totale: C# WinForms 61, Rust 54. Cattura dello schermo: 41 e 38. Tutto il resto: 19 e 15.">
+</p>
+
+La differenza è di circa 5 ms su 60 e non si percepisce. Due terzi del tempo sono la copia dello schermo, che è la stessa chiamata di
+Windows (`BitBlt`) in qualunque linguaggio. A parità di velocità, C# con WinForms dà già pronti controlli, finestre di dialogo,
+accessibilità e l'OCR di Windows.
+
+Mediana di 14 comparse consecutive, dal comando alla fine del primo disegno. Il codice della prova è in [`spikes/overlay-rs`](spikes/overlay-rs).
+
 ## Compilare
 
 Serve l'SDK .NET 10 (vedi `global.json`). Nessuna dipendenza NuGet: WinForms, GDI/GDI+ e le API di Windows.
@@ -106,6 +122,8 @@ L'installer si crea con [Inno Setup](https://jrsoftware.org/isinfo.php) da `inst
 
 [MIT](LICENSE).
 
+I modelli del riconoscimento migliorato sono [PP-OCRv5 di PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) (Apache 2.0), scaricati da Hugging Face solo se lo attivi. Le icone sono [Material Symbols](https://fonts.google.com/icons) di Google, licenza [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
 ---
 
 ## English
@@ -119,6 +137,8 @@ L'installer si crea con [Inno Setup](https://jrsoftware.org/isinfo.php) da `inst
 - Offline OCR with the Windows built-in engine: select recognized words right on the image and copy them.
 - Captures live in `Pictures\SnapEight`; those older than 30 days (or the period you choose, or never) go to the Recycle Bin.
 - Light and dark theme, Italian and English UI.
+- **Why C# and not Rust:** I rewrote the selection overlay in Rust and measured both on the same PC: 61 ms (C# WinForms) against 54 ms (Rust)
+  to show it, with two thirds of the time spent in the same Windows screen copy either way. See the chart in the Italian section above.
 - **Privacy and security:** no accounts or telemetry; updates are checked once a day and installed only if the ECDSA signature matches the
   public key built into the app.
 

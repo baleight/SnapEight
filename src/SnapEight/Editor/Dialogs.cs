@@ -1,3 +1,4 @@
+using SnapEight.App;
 using SnapEight.Localization;
 
 namespace SnapEight.Editor;
@@ -5,7 +6,14 @@ namespace SnapEight.Editor;
 /// <summary>Piccole finestre di dialogo dell'editor, costruite in codice.</summary>
 internal static class Dialogs
 {
-    private static Form CreateDialog(string title, int width, int height) => new()
+    private static Form CreateDialog(string title, int width, int height)
+    {
+        var form = NewDialog(title, width, height);
+        Theme.StyleWindow(form);
+        return form;
+    }
+
+    private static Form NewDialog(string title, int width, int height) => new()
     {
         Text = title,
         FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -23,6 +31,8 @@ internal static class Dialogs
     {
         var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Bounds = new Rectangle(form.ClientSize.Width - 176, y, 80, 27) };
         var cancel = new Button { Text = L.T("dialog.cancel"), DialogResult = DialogResult.Cancel, Bounds = new Rectangle(form.ClientSize.Width - 90, y, 80, 27) };
+        Theme.StyleButton(ok, primary: true);
+        Theme.StyleButton(cancel);
         form.Controls.Add(ok);
         form.Controls.Add(cancel);
         form.AcceptButton = ok;

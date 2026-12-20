@@ -15,7 +15,8 @@ internal sealed class StampPicker : Panel
         Action<StampRef> pick, Action<int> scaleChanged, Action browse)
     {
         int width = 470 * dpi / 96;
-        BackColor = SystemColors.Window;
+        BackColor = Theme.Current.Surface;
+        ForeColor = Theme.Current.Text;
         Font = SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont;
 
         var top = new Panel { Dock = DockStyle.Top, Height = 34 * dpi / 96, Padding = new Padding(8 * dpi / 96, 4 * dpi / 96, 8 * dpi / 96, 0) };
@@ -66,7 +67,7 @@ internal sealed class StampGrid : Control
         _header = 24 * dpi / 96;
         Font = SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        BackColor = SystemColors.Window;
+        BackColor = Theme.Current.Surface;
 
         static IEnumerable<StampRef> Vector(IEnumerable<string> ids) => ids.Select(id => new StampRef(StampKind.Vector, id));
         static IEnumerable<StampRef> Emoji(IEnumerable<string> ids) => ids.Select(id => new StampRef(StampKind.Emoji, id));
@@ -136,8 +137,8 @@ internal sealed class StampGrid : Control
         var g = e.Graphics;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         using var title = new Font(Font, FontStyle.Bold);
-        using var line = new Pen(SystemColors.ControlLight);
-        using var text = new SolidBrush(SystemColors.ControlText);
+        using var line = new Pen(Theme.Current.Line);
+        using var text = new SolidBrush(Theme.Current.Text);
         using var left = new StringFormat { LineAlignment = StringAlignment.Center };
         foreach (var (caption, bounds) in _headers)
         {
@@ -175,7 +176,7 @@ internal sealed class StampGrid : Control
             }
             else if (cell.Text is { } caption)
             {
-                using var border = new Pen(SystemColors.ControlDark);
+                using var border = new Pen(Theme.Current.Border);
                 g.DrawRectangle(border, cell.Bounds.X, cell.Bounds.Y, cell.Bounds.Width - 1, cell.Bounds.Height - 1);
                 g.DrawString(caption, Font, link, cell.Bounds, center);
             }

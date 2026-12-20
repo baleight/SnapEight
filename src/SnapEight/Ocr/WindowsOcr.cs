@@ -2,7 +2,6 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
-using System.Text;
 using Windows.Globalization;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
@@ -13,10 +12,11 @@ namespace SnapEight.Ocr;
 /// <summary>Il motore OCR non ha una lingua installata con cui lavorare.</summary>
 internal sealed class OcrUnavailableException(string message) : Exception(message);
 
-/// <summary>Una parola riconosciuta e il suo rettangolo in pixel dell'immagine originale.</summary>
-internal sealed record OcrWordBox(string Text, RectangleF Bounds);
+/// <summary>Una parola riconosciuta e il suo rettangolo in pixel dell'immagine originale.
+/// <c>AfterGap</c>: sulla stessa riga della parola prima, ma dopo uno spazio largo (un'altra colonna).</summary>
+internal sealed record OcrWordBox(string Text, RectangleF Bounds, bool AfterGap = false);
 
-/// <summary>Una riga riconosciuta: le sue parole in ordine di lettura.</summary>
+/// <summary>Una riga come si vede nell'immagine: le sue parole da sinistra a destra.</summary>
 internal sealed record OcrLineBox(List<OcrWordBox> Words);
 
 /// <summary>
@@ -44,20 +44,11 @@ internal static class WindowsOcr
         }
     }
 
-    /// <summary>Il testo dell'immagine, una riga per ogni riga riconosciuta.</summary>
-    public static async Task<string> RecognizeAsync(Bitmap image, string? languageTag)
-    {
-        var lines = await RecognizeLinesAsync(image, languageTag);
-        var text = new StringBuilder();
-        foreach (var line in lines)
-        {
-            if (text.Length > 0) text.Append(Environment.NewLine);
-            text.Append(string.Join(' ', line.Words.Select(word => word.Text)));
-        }
-        return text.ToString();
-    }
+    /// <summary>Il testo dell'immagine, una riga per ogni riga che si vede (vedi <see cref="OcrLayout"/>).</summary>
+    public static async Task<string> RecognizeAsync(Bitmap image, string? languageTag) =>
+        OcrLayout.Text(await RecognizeLinesAsync(image, languageTag));
 
-    /// <summary>Le righe riconosciute, con ogni parola e il suo rettangolo in pixel dell'immagine originale.</summary>
+    /// <summary>Le righe che si vedono nell'immagine, con ogni parola e il suo rettangolo in pixel dell'immagine originale.</summary>
     public static async Task<List<OcrLineBox>> RecognizeLinesAsync(Bitmap image, string? languageTag)
     {
         var engine = CreateEngine(languageTag) ?? throw new OcrUnavailableException(L.T("ocr.noLanguage"));
@@ -80,7 +71,7 @@ internal static class WindowsOcr
             }
             if (words.Count > 0) lines.Add(new OcrLineBox(words));
         }
-        return lines;
+        return OcrLayout.MergeRows(lines);
     }
 
     private static OcrEngine? CreateEngine(string? languageTag)

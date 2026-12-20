@@ -63,6 +63,8 @@ internal sealed class AppSettings
     // OCR
     /// <summary>Tag della lingua (it-IT, en-US…); vuoto = lingue del profilo utente.</summary>
     public string OcrLanguage { get; set; } = "";
+    /// <summary>Riconoscimento migliorato con PP-OCRv5 (modelli scaricati a parte, vedi <c>Ocr/PaddleModels.cs</c>).</summary>
+    public bool OcrEnhanced { get; set; }
 
     // Editor
     public bool EditorFitWindowToImage { get; set; } = true;

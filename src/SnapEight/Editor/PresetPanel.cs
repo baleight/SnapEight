@@ -164,7 +164,7 @@ internal sealed class PresetPanel : Control
         _numberW = 14 * dpi / 96;
         Font = SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
-        BackColor = SystemColors.Window;
+        BackColor = Theme.Current.Surface;
         Rebuild();
     }
 
@@ -200,9 +200,9 @@ internal sealed class PresetPanel : Control
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        using var border = new Pen(SystemColors.ControlDark);
+        using var border = new Pen(Theme.Current.Border);
         using var hover = new Pen(Theme.Current.Accent, 2);
-        using var number = new SolidBrush(SystemColors.GrayText);
+        using var number = new SolidBrush(Theme.Current.Muted);
         using var format = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Far };
 
         for (int i = 0; i < _presets.Count; i++)
@@ -215,7 +215,7 @@ internal sealed class PresetPanel : Control
             if (i == _hover)
             {
                 var close = CloseRect(i);
-                using var closeBrush = new SolidBrush(_hoverClose ? Color.Firebrick : SystemColors.ControlDark);
+                using var closeBrush = new SolidBrush(_hoverClose ? Color.Firebrick : Theme.Current.Danger);
                 g.FillEllipse(closeBrush, close);
                 using var cross = new Pen(Color.White, Math.Max(1.5f, close.Width / 8f));
                 float m = close.Width * 0.3f;
@@ -225,7 +225,7 @@ internal sealed class PresetPanel : Control
         }
 
         var add = CellRect(_presets.Count);
-        using (var dashed = new Pen(_hover == _presets.Count ? Theme.Current.Accent : SystemColors.ControlDark) { DashStyle = DashStyle.Dash })
+        using (var dashed = new Pen(_hover == _presets.Count ? Theme.Current.Accent : Theme.Current.Border) { DashStyle = DashStyle.Dash })
         using (var path = Geometry.RoundRect(add, 4))
             g.DrawPath(dashed, path);
         using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })

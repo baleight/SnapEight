@@ -278,6 +278,28 @@ public class ThemeTests
         }
     }
 
+    [Fact]
+    public void Accent_comes_from_the_windows_palette_and_keeps_its_text_readable()
+    {
+        // Otto colori RGBA dal più chiaro al più scuro: sullo scuro si usa il secondo, sul chiaro il quinto
+        byte[] palette = new byte[32];
+        (palette[4], palette[5], palette[6]) = (0x60, 0xCD, 0xFF);
+        (palette[16], palette[17], palette[18]) = (0x00, 0x5F, 0xB8);
+        Assert.Equal(Color.FromArgb(0x60, 0xCD, 0xFF), SnapEight.App.Theme.AccentFromPalette(palette, dark: true));
+        Assert.Equal(Color.FromArgb(0x00, 0x5F, 0xB8), SnapEight.App.Theme.AccentFromPalette(palette, dark: false));
+        Assert.Null(SnapEight.App.Theme.AccentFromPalette(null, dark: true));
+        Assert.Null(SnapEight.App.Theme.AccentFromPalette(new byte[10], dark: false));
+
+        // Qualunque accento scelga l'utente, il testo sopra resta leggibile
+        foreach (var accent in new[] { Color.Yellow, Color.Navy, Color.FromArgb(0xE8, 0x11, 0x23), Color.FromArgb(0x60, 0xCD, 0xFF), Color.White, Color.Black })
+        {
+            var p = SnapEight.App.Theme.WithAccent(SnapEight.App.Theme.DarkPalette, accent);
+            Assert.Equal(accent.ToArgb(), p.Accent.ToArgb());
+            Assert.True(Contrast(p.AccentText, p.Accent) >= 4.5, $"testo su accento {accent}");
+        }
+        Assert.Same(SnapEight.App.Theme.Light, SnapEight.App.Theme.WithAccent(SnapEight.App.Theme.Light, null));
+    }
+
     private static double Contrast(Color a, Color b)
     {
         static double Lum(Color c)
