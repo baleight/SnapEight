@@ -23,7 +23,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <AssemblyName>SnapEight</AssemblyName>
     <RootNamespace>SnapEight</RootNamespace>
-    <Version>0.1.12</Version>
+    <Version>0.1.13</Version>
     <SelfContained>false</SelfContained>
   </PropertyGroup>
 

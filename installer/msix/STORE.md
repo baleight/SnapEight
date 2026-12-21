@@ -104,7 +104,10 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 
 **Novità di questa versione:**
 
-> Prima versione nel Microsoft Store.
+> • Nuovo aspetto in stile Windows 11, con icone nuove, in tema chiaro e scuro
+> • Cattura a scorrimento: pagine e documenti lunghi in una sola immagine
+> • OCR: gli elementi affiancati restano sulla stessa riga e le tabelle si incollano in colonne
+> • Riconoscimento migliorato facoltativo (PP-OCRv5), da attivare in Impostazioni → OCR
 
 ## 6. Scheda, inglese (en-US)
 
@@ -160,7 +163,10 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 
 **What's new in this version:**
 
-> First release on the Microsoft Store.
+> • New Windows 11 look with new icons, in light and dark theme
+> • Scrolling capture: long pages and documents in a single image
+> • OCR: side-by-side items stay on the same line, and tables paste as columns
+> • Optional enhanced recognition (PP-OCRv5), to turn on in Settings → OCR
 
 ## 7. Immagini
 
