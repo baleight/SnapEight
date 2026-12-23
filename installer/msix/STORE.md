@@ -34,7 +34,8 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 
 > SnapEight is a classic Win32 desktop application (WinForms, .NET) packaged as MSIX. It needs runFullTrust to: register
 > global hotkeys (RegisterHotKey) such as Print Screen; capture the screen and individual windows with GDI (BitBlt) and
-> show a full-screen selection overlay across all monitors; run in the notification area (tray icon) and start with
+> show a full-screen selection overlay across all monitors; find scrollable areas with UI Automation and scroll the one the
+> user picks (UI Automation or simulated mouse wheel) for scrolling capture; run in the notification area (tray icon) and start with
 > Windows through the declared StartupTask; save captures to the user's Pictures folder and move expired captures to the
 > Recycle Bin. None of these are available to a sandboxed app. The app does not update itself (updates come only from the
 > Microsoft Store) and its only network use is optional: if the user turns on "Enhanced recognition" in the settings, it
@@ -46,7 +47,8 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 > right-click it for the menu with all capture commands. Press Print Screen (or pick a capture command from the tray menu)
 > to take a screenshot: drag to select an area; the image is saved to Pictures\SnapEight and copied to the clipboard. On
 > Windows 11, if Print Screen opens the Snipping Tool, the app offers on first run to open Windows Settings
-> (Accessibility → Keyboard) so the user can turn that option off; the app never changes it on its own. No account or
+> (Accessibility → Keyboard) so the user can turn that option off; the app never changes it on its own. Scrolling capture: open a long web page, choose
+> "Scrolling capture" from the tray menu and click the highlighted area; the page scrolls by itself, Esc or a click stops it. No account or
 > sign-in is needed. The app has no in-app update mechanism in this package. If the non-Store version (from GitHub) is
 > installed, the app asks once whether to uninstall it.
 
@@ -64,6 +66,7 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 >
 > CATTURA
 > • Area, finestra, finestra attiva, schermo intero o un singolo monitor; ripeti l'ultima area con un tasto
+> • Cattura a scorrimento: scegli l'area evidenziata e con un clic l'intera pagina diventa una sola immagine
 > • Lente d'ingrandimento e misure in pixel mentre selezioni
 > • Dopo la cattura l'immagine è già salvata e copiata negli appunti, e si apre lo Storico Catture
 >
@@ -90,6 +93,7 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 **Funzionalità del prodotto** (una per riga):
 
 - Cattura di area, finestra, schermo intero o singolo monitor
+- Cattura a scorrimento di pagine e documenti lunghi
 - Editor con frecce, testo, fumetti, numeri di passo, timbri ed emoji
 - Evidenziatore e offuscamento per nascondere dati riservati
 - Riconoscimento del testo (OCR) offline
@@ -104,8 +108,14 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 
 **Novità di questa versione:**
 
+> • Cattura a scorrimento rinnovata: le aree che scorrono si evidenziano da sole e un clic cattura tutta la pagina
+> • Giunte più precise anche con video, intestazioni, banner e pulsanti fissi
+> • Lo Storico Catture compare in modo più fluido
+> • Il doppio clic sull'icona nel tray non apre più la cartella (si può riattivare nelle impostazioni)
+
+Da aggiungere in fondo solo se la 0.1.13 non è mai stata pubblicata nello Store:
+
 > • Nuovo aspetto in stile Windows 11, con icone nuove, in tema chiaro e scuro
-> • Cattura a scorrimento: pagine e documenti lunghi in una sola immagine
 > • OCR: gli elementi affiancati restano sulla stessa riga e le tabelle si incollano in colonne
 > • Riconoscimento migliorato facoltativo (PP-OCRv5), da attivare in Impostazioni → OCR
 
@@ -123,6 +133,7 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 >
 > CAPTURE
 > • Region, window, active window, full screen or a single monitor; repeat the last region with one key
+> • Scrolling capture: pick the highlighted area and one click turns the whole page into a single image
 > • Magnifier and pixel measurements while you select
 > • After a capture the image is already saved and copied to the clipboard, and the Capture History opens
 >
@@ -149,6 +160,7 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 **Product features:**
 
 - Capture a region, window, full screen or single monitor
+- Scrolling capture of long pages and documents
 - Editor with arrows, text, speech bubbles, step numbers, stamps and emoji
 - Highlighter and blur to hide sensitive data
 - Offline text recognition (OCR)
@@ -163,8 +175,14 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 
 **What's new in this version:**
 
+> • Improved scrolling capture: scrollable areas are highlighted automatically and one click captures the whole page
+> • Cleaner seams, even with videos and fixed headers, banners and buttons
+> • The Capture History appears more smoothly
+> • Double-clicking the tray icon no longer opens the folder (you can turn it back on in the settings)
+
+Add at the end only if 0.1.13 was never published in the Store:
+
 > • New Windows 11 look with new icons, in light and dark theme
-> • Scrolling capture: long pages and documents in a single image
 > • OCR: side-by-side items stay on the same line, and tables paste as columns
 > • Optional enhanced recognition (PP-OCRv5), to turn on in Settings → OCR
 
