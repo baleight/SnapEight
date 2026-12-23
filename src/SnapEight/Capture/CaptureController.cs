@@ -34,6 +34,8 @@ internal sealed class CaptureController(AppController app)
             IntPtr titleWindow = User32.GetForegroundWindow();
             bool includeCursor = s.CaptureMousePointer && !ocr;
             Rectangle region;
+            ScrollArea? area = null;
+            bool wholeContent = false;
 
             using var screen = ScreenGrabber.CaptureVirtualScreen(virtualScreen);
             using var cursor = ScreenGrabber.CaptureCursor();
@@ -54,17 +56,18 @@ internal sealed class CaptureController(AppController app)
                     break;
                 default:
                     bool scroll = mode == CaptureMode.Scroll;
-                    List<WindowInfo> windows = scroll ? [] : WindowFinder.Snapshot(virtualScreen);
+                    var windows = WindowFinder.Snapshot(virtualScreen);
 
                     using (var overlay = new SelectionOverlay(screen, virtualScreen, windows, cursor, mode == CaptureMode.Window,
                                includeCursor, s.ShowMagnifier, ocr && !scroll,
                                () => Log.Info($"Overlay visibile in {timer.ElapsedMilliseconds} ms (cattura schermo {grabMs} ms, {windows.Count} finestre)"),
-                               regionOnly: scroll))
+                               scroll: scroll))
                     {
-
                         overlay.ShowDialog();
                         if (overlay.Result is not { } picked) return null;
                         region = picked.Region;
+                        area = picked.Area;
+                        wholeContent = picked.WholeContent;
                         ocr = picked.Ocr;
                         includeCursor = picked.IncludeCursor && !ocr;
                         if (picked.Window is not null) titleWindow = picked.Window.Handle;
@@ -79,7 +82,7 @@ internal sealed class CaptureController(AppController app)
 
             region.Intersect(virtualScreen);
             if (region.Width < 1 || region.Height < 1) return null;
-            if (mode == CaptureMode.Scroll) return (await ScrollAsync(region), false);
+            if (mode == CaptureMode.Scroll) return (await ScrollAsync(region, area, wholeContent), false);
 
             var image = ScreenGrabber.Crop(screen.Bitmap, virtualScreen, region, monitors, includeCursor ? cursor : null);
             var (title, process) = WindowFinder.Describe(titleWindow);
@@ -94,10 +97,10 @@ internal sealed class CaptureController(AppController app)
     }
 
     /// <summary>Cattura a scorrimento dell'area scelta: avvisa se si è fermata prima della fine del contenuto.</summary>
-    private async Task<CaptureResult> ScrollAsync(Rectangle region)
+    private async Task<CaptureResult> ScrollAsync(Rectangle region, ScrollArea? area, bool wholeContent)
     {
         var s = app.Settings;
-        var outcome = await ScrollCapture.RunAsync(region, s.ScrollMaxHeight);
+        var outcome = await ScrollCapture.RunAsync(region, s.ScrollMaxHeight, area, wholeContent);
         string? message = outcome.Reason switch
         {
             ScrollStop.Limit => L.T("scroll.limit", outcome.Image.Height),

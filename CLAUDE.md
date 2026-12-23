@@ -41,11 +41,18 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   Con GDI+ il primo disegno di due monitor Full HD costava 100–200 ms; con GDI l'overlay compare in 50–100 ms.
   Si ridisegnano solo i rettangoli cambiati (`UpdateVisual`).
 - **Cattura a scorrimento** (`CaptureMode.Scroll`, `Capture/Scroll/`, tray "Cattura a scorrimento", `--scroll`, `HotkeyScroll` vuota di default):
-  overlay in sola regione (`regionOnly`: niente finestre né OCR, `LastRegion` non si salva), poi `ScrollCapture.RunAsync` fa scorrere l'area con la
-  rotellina (`SendInput`, cursore a 8 px dal bordo sinistro, poi rimesso dov'era), aspetta che l'immagine si fermi e passa ogni fotogramma a
-  `ScrollStitcher` (logica pura, test con bitmap sintetiche: hash di riga, fasce fisse in alto e in basso, barra di scorrimento tagliata).
-  Si ferma a fine contenuto, con Esc o muovendo il mouse, a `ScrollMaxHeight` (30000) o se non trova la giunta; un fumetto spiega Limit, NoMatch e NoScroll.
-  `ScrollProgress` mostra l'altezza ed è esclusa dalla cattura (`WDA_EXCLUDEFROMCAPTURE`). Soglie e flusso: vedi i commenti in `ScrollStitcher`.
+  l'overlay (`scroll: true`) evidenzia solo le aree che scorrono in verticale; un clic cattura tutta l'area dall'inizio alla fine e rimette il
+  contenuto dov'era, Tab sceglie tra aree una dentro l'altra, trascinando si cattura a mano dal punto in cui ci si trova.
+  Le aree le trova `ScrollAreaFinder` con UI Automation (`Native/UiAutomation.cs`, vtable COM a mano, mai dal thread dell'interfaccia) mentre
+  l'overlay è già visibile, ripetendo la ricerca: Chrome prepara l'albero solo alla prima richiesta e si ferma se una finestra opaca lo copre
+  (per questo l'overlay ha `Opacity` 254/255). LibreWolf non dichiara nulla: lì resta il trascinamento con la rotellina.
+  `ScrollCapture.RunAsync` sposta l'area con `SetScrollPercent` e ne legge la posizione, che i browser aggiornano in ritardo o con un'animazione
+  (`ScrollAndSettleAsync`); se il programma ignora la richiesta passa alla rotellina (`SendInput`). Si ferma a fine contenuto, con Esc o un clic
+  (non muovendo il mouse), a `ScrollMaxHeight` (30000) o se non trova la giunta; un fumetto spiega Limit, NoMatch e NoScroll.
+  `ScrollStitcher` (logica pura, test con bitmap sintetiche) confronta celle e non righe intere, così video e pulsanti fissi non rompono la giunta;
+  lo spostamento dichiarato vale come previsione e, se i pixel non dicono nulla, come risultato. Toglie ciò che resta fermo: i pulsanti si
+  riempiono col contenuto visto in un altro fotogramma, le barre laterali restano nel primo e nell'ultimo. **Nel dubbio il contenuto non si tocca**:
+  meglio una barra ripetuta che testo cancellato. `ScrollProgress` mostra l'altezza ed è esclusa dalla cattura (`WDA_EXCLUDEFROMCAPTURE`).
 - **Cronologia dell'editor:** ogni passo tiene una copia dell'elenco degli oggetti (`EditorState`); le bitmap solo nei passi
   che cambiano l'immagine. Ogni modifica passa da `Surface.Apply(chiave, azione)`; chiavi uguali consecutive si uniscono.
 - **Tela che si allarga:** `Surface.Commit` chiama `GrowCanvasToFit`: se un oggetto esce dalla tela (`Drawable.ContentBounds`: inserito, disegnato,

@@ -1,7 +1,9 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using SnapEight.Capture;
 using SnapEight.Capture.Scroll;
+using SnapEight.Native;
 
 namespace SnapEight.Tests;
 
@@ -365,7 +367,7 @@ public class ScrollStitcherTests
         using var hovered = Synthetic.View(doc, 0, H);
         using (var g = Graphics.FromImage(hovered)) g.FillRectangle(Brushes.LightYellow, 0, 150, W, 100);
 
-        Assert.Equal(StitchStep.NoMatch, stitcher.Add(hovered, 0));
+        Assert.Equal(StitchStep.NoChange, stitcher.Add(hovered, 0));
         using var scrolled = Synthetic.View(doc, 200, H);
         Assert.Equal(StitchStep.Appended, stitcher.Add(scrolled, 0));
 
@@ -419,13 +421,257 @@ public class ScrollCaptureTests
     {
         Assert.Equal(expected, ScrollCapture.NextNotches(lastShift, sent, central));
     }
+}
 
-    [Theory]
-    [InlineData(0, 0, 4, 0, false)]
-    [InlineData(0, 0, 3, 3, true)]
-    [InlineData(0, 0, 5, 0, true)]
-    public void Mouse_moved_beyond_four_pixels(int x0, int y0, int x1, int y1, bool expected)
+/// <summary>Pagine vere: video, pulsanti e barre laterali che non scorrono col resto.</summary>
+public class ScrollStitcherNoiseTests
+{
+    private const int W = 640, H = 400, S = 24, Step = 240;
+
+    /// <summary>Fotogrammi del documento a passi di <see cref="Step"/>; <paramref name="paint"/> disegna sopra ciò che non è contenuto.</summary>
+    private static (Bitmap Image, List<StitchStep> Results) Run(Bitmap doc, Action<Graphics, int> paint, int count, bool reliable = false, int error = 0)
     {
-        Assert.Equal(expected, ScrollCapture.MouseMoved(new Point(x0, y0), new Point(x1, y1)));
+        Bitmap Frame(int i)
+        {
+            var view = Synthetic.View(doc, i * Step, H);
+            using var g = Graphics.FromImage(view);
+            paint(g, i);
+            return view;
+        }
+
+        using var first = Frame(0);
+        using var stitcher = new ScrollStitcher(first, 30000, S);
+        var results = new List<StitchStep>();
+        for (int i = 1; i <= count; i++)
+        {
+            using var frame = Frame(i);
+            results.Add(stitcher.Add(frame, reliable ? Step + error : 0, reliable));
+        }
+        return (stitcher.Compose(), results);
+    }
+
+    private static void DrawNoise(Graphics g, Rectangle area, int seed)
+    {
+        using var noise = Synthetic.Document(area.Width, area.Height, 1000 + seed);
+        g.DrawImageUnscaled(noise, area.Location);
+    }
+
+    [Fact]
+    public void Video_that_scrolls_with_the_page_does_not_break_the_seam()
+    {
+        using var doc = Synthetic.Document(W, H + 4 * Step, 40);
+        // Un video largo mezza pagina, alto 300, fermo nel documento ma sempre diverso
+        var (image, results) = Run(doc, (g, i) => DrawNoise(g, new Rectangle(0, 100 - i * Step, 320, 300), i), 4);
+
+        using (image)
+        {
+            Assert.All(results, r => Assert.Equal(StitchStep.Appended, r));
+            Assert.Equal(doc.Height, image.Height);
+            var right = new Rectangle(320, 0, W - 320, doc.Height);
+            using var expected = doc.Clone(right, PixelFormat.Format32bppArgb);
+            using var actual = image.Clone(right, PixelFormat.Format32bppArgb);
+            Synthetic.AssertSamePixels(expected, actual);
+        }
+    }
+
+    [Theory, InlineData(0), InlineData(8), InlineData(-8)]
+    public void Declared_shift_is_corrected_by_the_pixels(int error)
+    {
+        using var doc = Synthetic.Document(W, H + 3 * Step, 41);
+        var (image, results) = Run(doc, (_, _) => { }, 3, reliable: true, error);
+
+        using (image)
+        {
+            Assert.All(results, r => Assert.Equal(StitchStep.Appended, r));
+            Synthetic.AssertSamePixels(doc, image);
+        }
+    }
+
+    [Fact]
+    public void Declared_shift_is_enough_when_a_video_fills_the_area()
+    {
+        using var doc = Synthetic.Document(W, H + 2 * Step, 42);
+        var (image, results) = Run(doc, (g, i) => DrawNoise(g, new Rectangle(0, 0, W, H), i), 2, reliable: true);
+
+        using (image)
+        {
+            Assert.All(results, r => Assert.Equal(StitchStep.Appended, r));
+            Assert.Equal(doc.Height, image.Height);
+        }
+    }
+
+    [Fact]
+    public void Shadow_of_a_fixed_bar_does_not_mark_the_seams()
+    {
+        using var doc = Synthetic.Document(W, H - 60 + 3 * Step, 47);
+        using var tall = Synthetic.Stack(doc, doc);
+        void Bar(Graphics g, int _)
+        {
+            using var shadow = new SolidBrush(Color.FromArgb(60, Color.Black));
+            g.FillRectangle(shadow, 0, H - 70, W - S, 10);
+            g.FillRectangle(Brushes.White, 0, H - 60, W, 60);
+            g.FillRectangle(Brushes.Black, 20, H - 60, W - 60, 50);
+        }
+        var (image, _) = Run(tall, Bar, 3);
+
+        using (image)
+        {
+            using var expected = Synthetic.View(doc, 0, 3 * Step + H - 80);
+            using var actual = Synthetic.View(image, 0, 3 * Step + H - 80);
+            Synthetic.AssertSamePixels(expected, actual);
+        }
+    }
+
+    [Fact]
+    public void Floating_button_is_kept_only_at_the_end()
+    {
+        using var doc = Synthetic.Document(W, H + 4 * Step, 43);
+        var button = new Rectangle(20, H - 60, 45, 45);
+        var (image, _) = Run(doc, (g, _) => DrawNoise(g, button, 0), 4);
+
+        using (image)
+        {
+            // Tutto tranne l'ultimo fotogramma, dove il pulsante copre davvero il contenuto
+            int clean = 4 * Step + 200;
+            using var expected = Synthetic.View(doc, 0, clean);
+            using var actual = Synthetic.View(image, 0, clean);
+            Synthetic.AssertSamePixels(expected, actual);
+        }
+    }
+
+    [Fact]
+    public void Floating_button_on_a_blank_margin_is_removed_too()
+    {
+        // Margine bianco con qualche immagine: sopra e sotto il pulsante lo sfondo è uguale in tutti i fotogrammi
+        using var doc = Synthetic.Document(W, H + 4 * Step, 45);
+        using (var g = Graphics.FromImage(doc))
+        {
+            g.FillRectangle(Brushes.White, 0, 0, 100, doc.Height);
+            for (int y = 60; y < doc.Height; y += 330) g.FillRectangle(Brushes.Green, 0, y, 100, 50);
+        }
+        var (image, _) = Run(doc, (g, _) => g.FillEllipse(Brushes.Red, 20, H - 60, 45, 45), 4);
+
+        using (image)
+        {
+            int clean = 4 * Step + 200;
+            using var expected = Synthetic.View(doc, 0, clean);
+            using var actual = Synthetic.View(image, 0, clean);
+            Synthetic.AssertSamePixels(expected, actual);
+        }
+    }
+
+    [Fact]
+    public void Fixed_header_and_button_on_the_same_margin_are_not_a_sidebar()
+    {
+        using var doc = Synthetic.Document(W, H + 4 * Step, 46);
+        using (var g = Graphics.FromImage(doc)) g.FillRectangle(Brushes.White, 0, 0, 100, doc.Height);
+        void Paint(Graphics g, int _)
+        {
+            g.FillRectangle(Brushes.Black, 0, 0, 300, 40);
+            g.FillEllipse(Brushes.Red, 20, H - 60, 45, 45);
+        }
+        var (image, _) = Run(doc, Paint, 4);
+
+        using (image)
+        {
+            // Sotto l'intestazione del primo fotogramma e prima dell'ultimo
+            var clean = new Rectangle(0, 48, W, 4 * Step + 150);
+            using var expected = doc.Clone(clean, PixelFormat.Format32bppArgb);
+            using var actual = image.Clone(clean, PixelFormat.Format32bppArgb);
+            Synthetic.AssertSamePixels(expected, actual);
+        }
+    }
+
+    [Fact]
+    public void Sparse_content_next_to_a_sidebar_is_never_erased()
+    {
+        // Riquadri grigi lunghi su sfondo bianco: molti blocchi restano uguali per caso, ma è contenuto che scorre
+        using var doc = Synthetic.Uniform(W, H + 4 * Step, Color.White);
+        using (var g = Graphics.FromImage(doc))
+        {
+            g.FillRectangle(Brushes.Gray, 200, 130, 380, 520);
+            g.FillRectangle(Brushes.Gray, 200, 760, 380, 450);
+            for (int y = 20; y < doc.Height; y += 170) g.FillRectangle(Brushes.Black, 210, y, 100 + y % 270, 10);
+        }
+        void Sidebar(Graphics g, int _)
+        {
+            for (int y = 10; y < H; y += 50) g.FillRectangle(Brushes.Navy, 20, y, 40 + y * 7 % 90, 12);
+        }
+        var (image, results) = Run(doc, Sidebar, 4, reliable: true);
+
+        using (image)
+        {
+            Assert.All(results, r => Assert.Equal(StitchStep.Appended, r));
+            var content = new Rectangle(190, 0, W - 190, doc.Height);
+            using var expected = doc.Clone(content, PixelFormat.Format32bppArgb);
+            using var actual = image.Clone(content, PixelFormat.Format32bppArgb);
+            Synthetic.AssertSamePixels(expected, actual);
+        }
+    }
+
+    [Fact]
+    public void Fixed_sidebar_is_drawn_only_at_the_top_and_in_the_last_frame()
+    {
+        using var doc = Synthetic.Document(W, H + 3 * Step, 44);
+        const int side = 160;
+        void Sidebar(Graphics g, int _)
+        {
+            g.FillRectangle(Brushes.Navy, 0, 0, side, H);
+            for (int y = 10; y < H; y += 50) g.FillRectangle(Brushes.White, 20, y, 40 + y * 7 % 90, 12);
+        }
+        var (image, results) = Run(doc, Sidebar, 3);
+
+        using (image)
+        {
+            Assert.All(results, r => Assert.Equal(StitchStep.Appended, r));
+            foreach (int x in new[] { 24, 70, 115 })
+            {
+                for (int y = H; y < H + 2 * Step; y++) Assert.True(image.GetPixel(x, y).ToArgb() == Color.Navy.ToArgb(), $"Resto della barra a {x}, {y}: {image.GetPixel(x, y)}");
+            }
+            Assert.Equal(Color.White.ToArgb(), image.GetPixel(30, 62).ToArgb());
+            var right = new Rectangle(side + 16, 0, W - side - 16, doc.Height);
+            using var expected = doc.Clone(right, PixelFormat.Format32bppArgb);
+            using var actual = image.Clone(right, PixelFormat.Format32bppArgb);
+            Synthetic.AssertSamePixels(expected, actual);
+        }
+    }
+}
+
+public class ScrollAreaTests
+{
+    [Fact]
+    public void Percentages_become_pixels()
+    {
+        Assert.Equal(new ScrollPosition(4500, 9000), ScrollArea.ToPixels(50, 10, 1000));
+        Assert.Equal(new ScrollPosition(0, 9000), ScrollArea.ToPixels(-1, 10, 1000));
+        Assert.Null(ScrollArea.ToPixels(0, 0, 1000));
+    }
+
+    [Fact]
+    public void Only_areas_worth_capturing_are_kept()
+    {
+        var window = new WindowInfo(1, new Rectangle(0, 0, 800, 600), "");
+        ScrollArea? Area(Rectangle bounds, double view) => ScrollArea.From(window, new UiScrollable(new ComHandle(0), bounds, 0, view));
+
+        Assert.Null(Area(new Rectangle(10, 10, 200, 36), 5));
+        Assert.Null(Area(new Rectangle(900, 10, 300, 300), 5));
+        Assert.Null(Area(new Rectangle(10, 10, 300, 300), 100));
+        var clipped = Area(new Rectangle(10, 100, 300, 1000), 20);
+        Assert.Equal(new Rectangle(10, 100, 300, 500), clipped!.Bounds);
+        Assert.Equal(5000, clipped.ContentHeight);
+    }
+
+    [Fact]
+    public void Smallest_area_of_the_window_on_top_comes_first()
+    {
+        WindowInfo top = new(1, new Rectangle(0, 0, 400, 400), ""), below = new(2, new Rectangle(0, 0, 800, 800), "");
+        ScrollArea Area(int window, Rectangle bounds) => new(window, bounds, bounds.Height, 10, new ComHandle(0));
+        var page = Area(1, new Rectangle(0, 0, 400, 400));
+        var list = Area(1, new Rectangle(50, 50, 150, 150));
+        var hidden = Area(2, new Rectangle(0, 0, 200, 200));
+
+        Assert.Equal([list, page], ScrollAreaFinder.At([page, hidden, list], [top, below], new Point(100, 100)));
+        Assert.False(ScrollAreaFinder.IsVisible([top, below], below, hidden.Bounds));
+        Assert.True(ScrollAreaFinder.IsVisible([top, below], below, below.Bounds));
     }
 }

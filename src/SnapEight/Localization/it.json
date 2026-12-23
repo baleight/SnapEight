@@ -43,7 +43,11 @@
   "error.unhandled": "Si è verificato un errore:\n{0}\n\nI dettagli sono nel file di log:\n{1}",
 
   "capture.failed": "Cattura non riuscita",
-  "scroll.progress": "Altezza: {0} px · Esc per fermare",
+  "scroll.progress": "Altezza: {0} px · Esc o clic per fermare",
+  "scroll.pick": "{0} × {1} px  ·  Clic per catturare tutto",
+  "scroll.hint": "Fai clic su un'area evidenziata per catturarla tutta, oppure trascina",
+  "scroll.searching": "Cerco le aree che scorrono…",
+  "scroll.none": "Nessuna area trovata: trascina per sceglierla a mano",
   "scroll.limit": "Raggiunto il limite di {0} px",
   "scroll.noMatch": "Cattura interrotta a {0} px: giunta non trovata",
   "scroll.noScroll": "Il contenuto non scorre",

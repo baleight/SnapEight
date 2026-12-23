@@ -1,12 +1,17 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using SnapEight.App;
+using SnapEight.Capture.Scroll;
+using SnapEight.Localization;
 using SnapEight.Native;
 
 namespace SnapEight.Capture.Overlay;
 
-/// <summary>Ciò che l'utente ha scelto nell'overlay; la regione è in coordinate dello schermo.</summary>
-internal sealed record OverlayResult(Rectangle Region, WindowInfo? Window, bool IncludeCursor, bool Ocr);
+/// <summary>
+/// Ciò che l'utente ha scelto nell'overlay; la regione è in coordinate dello schermo. Per la cattura a scorrimento anche l'area
+/// che scorre e se va presa tutta (clic) o solo da dove si trova (trascinamento).
+/// </summary>
+internal sealed record OverlayResult(Rectangle Region, WindowInfo? Window, bool IncludeCursor, bool Ocr, ScrollArea? Area = null, bool WholeContent = false);
 
 /// <summary>
 /// Overlay a tutto schermo virtuale sopra la bitmap congelata. Ridisegna solo i rettangoli che cambiano:
@@ -36,6 +41,7 @@ internal sealed class SelectionOverlay : Form
     private readonly SolidBrush _frameBrush = new(Theme.DarkPalette.Accent);
     private readonly SolidBrush _labelBrush = new(Theme.Light.Accent);
     private readonly Pen _gridPen = new(Color.FromArgb(50, 128, 128, 128));
+    private readonly Pen _areaPen = new(Theme.DarkPalette.Accent);
     private readonly Font _font;
     private readonly Graphics _measure = Graphics.FromHwnd(IntPtr.Zero);
 
@@ -43,7 +49,11 @@ internal sealed class SelectionOverlay : Form
     private Visual _visual;
     private bool _painted;
 
-    private readonly bool _regionOnly;
+    // Cattura a scorrimento: al posto delle finestre si scelgono le aree che scorrono, cercate mentre l'overlay è già visibile
+    private readonly bool _scroll;
+    private readonly CancellationTokenSource _search = new();
+    private List<ScrollArea> _areas = [], _hoverAreas = [];
+    private bool _searching;
     private bool _windowMode, _includeCursor, _showMagnifier, _ocr;
     private Point _mouse;
     private bool _pressed, _dragging;
@@ -57,11 +67,11 @@ internal sealed class SelectionOverlay : Form
     public OverlayResult? Result { get; private set; }
 
     public SelectionOverlay(DibSurface screen, Rectangle virtualScreen, IReadOnlyList<WindowInfo> windows, CursorImage? cursor,
-        bool windowMode, bool includeCursor, bool showMagnifier, bool ocr, Action? firstPaint = null, bool regionOnly = false)
+        bool windowMode, bool includeCursor, bool showMagnifier, bool ocr, Action? firstPaint = null, bool scroll = false)
     {
-        // Sola regione (cattura a scorrimento): niente scelta delle finestre e niente OCR
-        _regionOnly = regionOnly;
-        if (regionOnly) windowMode = ocr = false;
+        // A scorrimento: niente scelta delle finestre e niente OCR
+        _scroll = _searching = scroll;
+        if (scroll) windowMode = ocr = false;
         _screenSurface = screen;
         _screen = screen.Bitmap;
         _virtual = virtualScreen;
@@ -80,6 +90,9 @@ internal sealed class SelectionOverlay : Form
         TopMost = true;
         Bounds = virtualScreen;
         Cursor = Cursors.Cross;
+        // I browser si fermano quando una finestra opaca li copre del tutto, e non preparerebbero l'elenco delle aree: un filo di
+        // trasparenza (254 su 255, invisibile) basta perché non si considerino coperti
+        if (scroll) Opacity = 254 / 255.0;
         Text = "SnapEight";
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.Opaque, true);
 
@@ -96,8 +109,11 @@ internal sealed class SelectionOverlay : Form
     private Point ToScreen(Point client) => new(client.X + _virtual.X, client.Y + _virtual.Y);
     private Rectangle ToClient(Rectangle screen) => new(screen.X - _virtual.X, screen.Y - _virtual.Y, screen.Width, screen.Height);
 
+    private ScrollArea? HoverArea() => _hoverAreas.Count > 0 ? _hoverAreas[_candidateIndex % _hoverAreas.Count] : null;
+
     private Rectangle? HoverRectangle()
     {
+        if (_scroll) return HoverArea() is { } area ? ToClient(area.Bounds) : null;
         if (_hover is null) return null;
         var rect = _candidates is { Count: > 0 } ? _candidates[_candidateIndex] : _hover.Bounds;
         return ToClient(rect);
@@ -105,6 +121,13 @@ internal sealed class SelectionOverlay : Form
 
     private void UpdateHover()
     {
+        if (_scroll)
+        {
+            var under = ScrollAreaFinder.At(_areas, _windows, ToScreen(_mouse));
+            if (!under.SequenceEqual(_hoverAreas)) _candidateIndex = 0;
+            _hoverAreas = under;
+            return;
+        }
         var top = WindowFinder.TopMostAt(_windows, ToScreen(_mouse));
         if (ReferenceEquals(top, _hover)) return;
         _hover = top;
@@ -115,12 +138,12 @@ internal sealed class SelectionOverlay : Form
     private Visual ComputeVisual()
     {
         Rectangle? frame = _dragging ? _selection : HoverRectangle();
-        bool dim = _dragging || _windowMode;
-        Point? cross = !_dragging && !_windowMode && !_remote ? _mouse : null;
+        bool dim = _dragging || _windowMode || _scroll;
+        Point? cross = !_dragging && !_windowMode && !_scroll && !_remote ? _mouse : null;
         var monitor = ToClient(Screen.FromPoint(ToScreen(_mouse)).Bounds);
 
         var magnifier = Rectangle.Empty;
-        if (_showMagnifier && !_windowMode)
+        if (_showMagnifier && !_windowMode && (!_scroll || _dragging))
         {
             int cells = Math.Clamp(Math.Min(monitor.Width, monitor.Height) / 5, 120, 320) / Zoom | 1;
             var size = new Size(cells * Zoom + 2, cells * Zoom + 2 + _font.Height + 8);
@@ -133,6 +156,11 @@ internal sealed class SelectionOverlay : Form
         {
             text = $"{f.Width} × {f.Height}";
         }
+        else if (_scroll)
+        {
+            text = HoverArea() is { } area ? L.T("scroll.pick", area.Bounds.Width, area.ContentHeight)
+                : _areas.Count > 0 ? L.T("scroll.hint") : L.T(_searching ? "scroll.searching" : "scroll.none");
+        }
         if (_ocr) text = text.Length == 0 ? "OCR" : text + "  ·  OCR";
         if (text.Length > 0)
         {
@@ -142,7 +170,7 @@ internal sealed class SelectionOverlay : Form
             int y = anchor.Y - size.Height - 6;
             if (y < monitor.Top) y = anchor.Y + 6;
             int x = Math.Clamp(anchor.X, monitor.Left, Math.Max(monitor.Left, monitor.Right - size.Width));
-            if (frame is null) { x = _mouse.X + 24; y = Math.Max(monitor.Top, _mouse.Y - size.Height - 12); }
+            if (frame is null) { x = Math.Clamp(_mouse.X + 24, monitor.Left, Math.Max(monitor.Left, monitor.Right - size.Width)); y = Math.Max(monitor.Top, _mouse.Y - size.Height - 12); }
             label = new Rectangle(new Point(x, y), size);
         }
 
@@ -291,6 +319,18 @@ internal sealed class SelectionOverlay : Form
             if (at.IntersectsWith(clip)) g.DrawImageUnscaled(_cursor.Image, at.Location);
         }
 
+        foreach (var area in _areas)
+        {
+            var outline = ToClient(area.Bounds);
+            outline.Width--;
+            outline.Height--;
+            if (!outline.IntersectsWith(clip)) continue;
+            // Il contorno si vede solo dove la finestra non è coperta da quelle sopra
+            foreach (var above in _windows.TakeWhile(w => w.Handle != area.Window)) g.ExcludeClip(ToClient(above.Bounds));
+            g.DrawRectangle(_areaPen, outline);
+            g.SetClip(clip);
+        }
+
         if (v.Frame is { } frame)
         {
             // Bordo di 2 px tutto all'esterno: i pixel selezionati restano visibili
@@ -432,13 +472,13 @@ internal sealed class SelectionOverlay : Form
             case Keys.Up: MoveCursor(0, -step); break;
             case Keys.Down: MoveCursor(0, step); break;
             case Keys.Space:
-                if (_regionOnly) break;
+                if (_scroll) break;
                 _windowMode = !_windowMode;
                 CancelDrag();
                 break;
             case Keys.Enter:
                 if (_dragging) Finish(_selection, null);
-                else if (_windowMode) FinishWindow();
+                else if (_windowMode || HoverArea() is not null) FinishWindow();
                 else
                 {
                     // Selezione da tastiera: Invio fissa il primo angolo, le frecce spostano, Invio conferma
@@ -449,6 +489,13 @@ internal sealed class SelectionOverlay : Form
                 }
                 break;
             case Keys.Tab:
+                if (_scroll)
+                {
+                    if (_dragging || _hoverAreas.Count < 2) break;
+                    _candidateIndex = (_candidateIndex + (shift ? _hoverAreas.Count - 1 : 1)) % _hoverAreas.Count;
+                    UpdateVisual();
+                    break;
+                }
                 if (_hover is null || _dragging) break;
                 _candidates ??= _hover.CandidatesAt(ToScreen(_mouse));
                 _candidateIndex = (_candidateIndex + (shift ? _candidates.Count - 1 : 1)) % _candidates.Count;
@@ -463,7 +510,7 @@ internal sealed class SelectionOverlay : Form
                 UpdateVisual(full: true);
                 break;
             case Keys.T:
-                if (_regionOnly) break;
+                if (_scroll) break;
                 _ocr = !_ocr;
                 UpdateVisual(full: true);
                 break;
@@ -490,7 +537,11 @@ internal sealed class SelectionOverlay : Form
     {
         if (clientRect.Width < 1 || clientRect.Height < 1) return;
         var region = new Rectangle(ToScreen(clientRect.Location), clientRect.Size);
-        Result = new OverlayResult(region, window, _includeCursor, _ocr);
+        // Trascinando dentro un'area che scorre si usa quella per muovere il contenuto, senza tornare all'inizio
+        var area = !_scroll ? null : _dragging
+            ? ScrollAreaFinder.At(_areas, _windows, new Point(region.X + region.Width / 2, region.Y + region.Height / 2)).FirstOrDefault(a => a.Bounds.Contains(region))
+            : HoverArea();
+        Result = new OverlayResult(region, window, _includeCursor, _ocr, area, area is not null && !_dragging);
         DialogResult = DialogResult.OK;
     }
 
@@ -505,6 +556,32 @@ internal sealed class SelectionOverlay : Form
         base.OnShown(e);
         Activate();
         User32.SetForegroundWindow(Handle);
+        if (_scroll) _ = SearchAreasAsync();
+    }
+
+    private async Task SearchAreasAsync()
+    {
+        try
+        {
+            await ScrollAreaFinder.SearchAsync(_windows, (areas, searching) =>
+            {
+                var chosen = HoverArea()?.Bounds;
+                _areas = areas;
+                _searching = searching;
+                UpdateHover();
+                // La scelta fatta con Tab resta quando arriva un elenco aggiornato
+                _candidateIndex = Math.Max(0, _hoverAreas.FindIndex(a => a.Bounds == chosen));
+                UpdateVisual(full: true);
+            }, _search.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // L'overlay si è chiuso durante la ricerca
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Ricerca delle aree che scorrono fallita", ex);
+        }
     }
 
     protected override void WndProc(ref Message m)
@@ -528,6 +605,9 @@ internal sealed class SelectionOverlay : Form
             _frameBrush.Dispose();
             _labelBrush.Dispose();
             _gridPen.Dispose();
+            _areaPen.Dispose();
+            _search.Cancel();
+            _search.Dispose();
         }
         base.Dispose(disposing);
     }

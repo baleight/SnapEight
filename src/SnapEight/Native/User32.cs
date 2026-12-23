@@ -54,7 +54,7 @@ internal struct INPUT
 internal static unsafe partial class User32
 {
     public const uint INPUT_MOUSE = 0, MOUSEEVENTF_WHEEL = 0x0800;
-    public const int WHEEL_DELTA = 120, VK_ESCAPE = 0x1B;
+    public const int WHEEL_DELTA = 120, VK_LBUTTON = 1, VK_RBUTTON = 2, VK_ESCAPE = 0x1B;
     public const uint GA_ROOT = 2, WDA_EXCLUDEFROMCAPTURE = 0x11, MONITOR_DEFAULTTONEAREST = 2;
     public const int MDT_EFFECTIVE_DPI = 0;
 

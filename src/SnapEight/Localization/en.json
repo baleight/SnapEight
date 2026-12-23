@@ -43,7 +43,11 @@
   "error.unhandled": "An error occurred:\n{0}\n\nDetails are in the log file:\n{1}",
 
   "capture.failed": "Capture failed",
-  "scroll.progress": "Height: {0} px · Esc to stop",
+  "scroll.progress": "Height: {0} px · Esc or click to stop",
+  "scroll.pick": "{0} × {1} px  ·  Click to capture it all",
+  "scroll.hint": "Click a highlighted area to capture all of it, or drag",
+  "scroll.searching": "Looking for scrollable areas…",
+  "scroll.none": "No area found: drag to select one",
   "scroll.limit": "Reached the {0} px limit",
   "scroll.noMatch": "Capture stopped at {0} px: no matching seam",
   "scroll.noScroll": "The content does not scroll",
