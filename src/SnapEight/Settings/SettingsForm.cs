@@ -78,7 +78,7 @@ internal sealed class SettingsPanel : UserControl
 {
     private static readonly string[] DestinationIds = ["Picker", "Editor", "File", "SaveAs", "Clipboard"];
     private static readonly string[] FileExistsIds = ["Number", "Overwrite", "Ask"];
-    private static readonly string[] DoubleClickIds = ["OpenFolder", "Region", "Settings"];
+    private static readonly string[] DoubleClickIds = ["None", "OpenFolder", "Region", "Settings"];
 
     private readonly AppSettings _settings;
     private readonly bool _compact;
@@ -266,7 +266,7 @@ internal sealed class SettingsPanel : UserControl
             try { Autostart.Enabled = v; }
             catch (Exception ex) { Log.Error("Impostazione dell'avvio automatico fallita", ex); }
         });
-        AddChoice("settings.trayDoubleClick", DoubleClickIds, [L.T("tray.openFolder"), L.T("tray.region"), L.T("settings.title")],
+        AddChoice("settings.trayDoubleClick", DoubleClickIds, [L.T("settings.trayDoubleClickNone"), L.T("tray.openFolder"), L.T("tray.region"), L.T("settings.title")],
             _settings.TrayDoubleClick, v => _settings.TrayDoubleClick = v);
         AddCheck("settings.editorFit", _settings.EditorFitWindowToImage, v => _settings.EditorFitWindowToImage = v);
         AddNote(L.T(_settings.Portable ? "settings.portableNote" : "settings.fileNote") + "\n" + _settings.FilePath);

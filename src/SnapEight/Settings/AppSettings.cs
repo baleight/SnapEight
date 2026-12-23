@@ -11,7 +11,8 @@ internal sealed class AppSettings
     // Generale
     public string Language { get; set; } = "it";
     public bool AskedPrintScreenKey { get; set; }
-    public string TrayDoubleClick { get; set; } = "OpenFolder";
+    /// <summary>None (non fa nulla) | OpenFolder | Region | Settings</summary>
+    public string TrayDoubleClick { get; set; } = "None";
     /// <summary>System (segue Windows) | Light | Dark</summary>
     public string Theme { get; set; } = "System";
 
@@ -85,7 +86,7 @@ internal sealed class AppSettings
 
     /// <summary>Versione dei valori predefiniti già applicati: serve a migrare una volta sola le configurazioni vecchie.</summary>
     public int DefaultsVersion { get; set; }
-    private const int CurrentDefaultsVersion = 2;
+    private const int CurrentDefaultsVersion = 3;
 
     /// <summary>Migrazione 2: le catture della vecchia cartella predefinita (Immagini\Screenshots) vanno spostate nella nuova.</summary>
     [JsonIgnore] internal bool MoveOldCaptures { get; private set; }
@@ -274,6 +275,8 @@ internal sealed class AppSettings
         }
         // Versione 2: la cartella predefinita passa da Immagini\Screenshots a Immagini\SnapEight (non in portable: sono prove)
         if (DefaultsVersion < 2 && string.IsNullOrWhiteSpace(OutputFolder) && !Portable) MoveOldCaptures = true;
+        // Versione 3: il doppio clic sull'icona non apre più la cartella (era il valore predefinito); chi vuole lo riattiva
+        if (DefaultsVersion < 3 && TrayDoubleClick == "OpenFolder") TrayDoubleClick = "None";
         DefaultsVersion = CurrentDefaultsVersion;
         return true;
     }

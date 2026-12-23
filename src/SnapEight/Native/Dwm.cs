@@ -14,6 +14,15 @@ internal static partial class Dwm
     [LibraryImport("uxtheme.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int SetWindowTheme(IntPtr hwnd, string? appName, string? idList);
 
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmFlush();
+
+    /// <summary>Aspetta il prossimo fotogramma dello schermo (mai dal thread dell'interfaccia: blocca).</summary>
+    public static void WaitFrame()
+    {
+        if (DwmFlush() != 0) Thread.Sleep(8);
+    }
+
     // Su Windows 10 questi attributi non esistono: la chiamata fallisce e non succede nulla
     public static void SetDarkTitleBar(IntPtr hwnd, bool dark)
     {

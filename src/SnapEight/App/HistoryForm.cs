@@ -43,10 +43,12 @@ internal sealed class HistoryForm : Form
     private CancellationTokenSource? _loading;
     private string _folder = "";
 
-    // Animazione di comparsa dal basso verso l'alto
-    private readonly System.Windows.Forms.Timer _slideTimer = new() { Interval = 15 };
+    // Animazione di comparsa: sale di poco dal basso mentre sfuma, un passo per ogni fotogramma dello schermo
     private readonly Stopwatch _slideClock = new();
-    private const int SlideMs = 180;
+    private const int SlideMs = 260, FadeMs = 160, SlideDistance = 96;
+    /// <summary>Si completa a fine animazione: le miniature aspettano, per non rubarle tempo.</summary>
+    private readonly TaskCompletionSource _slideDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _slideFrames;
     private int _slideFrom, _slideTo;
     /// <summary>Vero mentre è aperta una finestra di dialogo: il pannello non si chiude perdendo il fuoco.</summary>
     private bool _busy;
@@ -102,8 +104,8 @@ internal sealed class HistoryForm : Form
         int margin = 12 * dpi / 96;
         var size = new Size(Math.Min(380 * dpi / 96, area.Width), Math.Min(640 * dpi / 96, area.Height - margin));
         _slideTo = area.Bottom - size.Height - margin;
-        _slideFrom = area.Bottom;
-        Bounds = new Rectangle(area.Right - size.Width - margin, _slideTo, size.Width, size.Height);
+        _slideFrom = _slideTo + SlideDistance * dpi / 96;
+        Bounds = new Rectangle(area.Right - size.Width - margin, _slideFrom, size.Width, size.Height);
 
         // La cella dell'ImageList decide l'altezza della riga (72 px); la miniatura è un riquadro di 80 × 52 al centro.
         // L'ImageList accetta al massimo 256 px per lato
@@ -144,7 +146,6 @@ internal sealed class HistoryForm : Form
         Controls.Add(_status);
 
         _reloadTimer.Tick += (_, _) => Reload();
-        _slideTimer.Tick += (_, _) => SlideStep();
         Activated += (_, _) =>
         {
             // Al ritorno dalle impostazioni la cartella può essere cambiata
@@ -169,20 +170,53 @@ internal sealed class HistoryForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        // Parte appena sotto il bordo dello schermo e sale fino all'angolo
-        Opacity = 0;
-        Top = _slideFrom;
-        _slideClock.Restart();
-        _slideTimer.Start();
+        // Il contenuto si disegna tutto prima di partire, mentre la finestra è ancora invisibile
+        Native.User32.SetWindowAlpha(Handle, 0);
+        Refresh();
+        _ = Task.Run(SlideLoop);
+    }
+
+    /// <summary>Sempre a strati: attivare e togliere lo stile (come fa <c>Opacity</c>) ridisegna la finestra e si vede.</summary>
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= Native.User32.WS_EX_LAYERED;
+            return cp;
+        }
+    }
+
+    /// <summary>Aspetta i fotogrammi fuori dal thread dell'interfaccia e chiede un passo per ognuno.</summary>
+    private void SlideLoop()
+    {
+        try
+        {
+            while (!_slideDone.Task.IsCompleted)
+            {
+                Native.Dwm.WaitFrame();
+                Invoke(SlideStep);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            // La finestra si è chiusa durante l'animazione
+        }
     }
 
     private void SlideStep()
     {
-        double t = Math.Min(1.0, _slideClock.ElapsedMilliseconds / (double)SlideMs);
-        double ease = 1 - Math.Pow(1 - t, 3);
+        if (IsDisposed || _slideDone.Task.IsCompleted) return;
+        // L'orologio parte dal primo passo: un avvio lento non fa saltare l'inizio
+        if (!_slideClock.IsRunning) _slideClock.Start();
+        double ms = _slideClock.Elapsed.TotalMilliseconds;
+        double ease = 1 - Math.Pow(1 - Math.Min(1.0, ms / SlideMs), 3);
         Top = _slideFrom + (int)Math.Round((_slideTo - _slideFrom) * ease);
-        Opacity = ease;
-        if (t >= 1.0) _slideTimer.Stop();
+        Native.User32.SetWindowAlpha(Handle, (byte)Math.Round(255 * Math.Min(1.0, ms / FadeMs)));
+        _slideFrames++;
+        if (ms < SlideMs) return;
+        _slideDone.TrySetResult();
+        Log.Info($"Storico: comparsa in {ms:0} ms, {_slideFrames} fotogrammi");
     }
 
     protected override void OnDeactivate(EventArgs e)
@@ -457,7 +491,14 @@ internal sealed class HistoryForm : Form
         _hotAction = 0;
         Log.Info($"Storico: {files.Count} file in {timer.ElapsedMilliseconds} ms, {missing.Count} miniature da preparare");
 
-        if (missing.Count > 0) _ = Task.Run(() => LoadThumbs(missing, token), token);
+        if (missing.Count > 0)
+        {
+            _ = Task.Run(async () =>
+            {
+                await _slideDone.Task.WaitAsync(token);
+                LoadThumbs(missing, token);
+            }, token);
+        }
     }
 
     private void LoadThumbs(List<(string Path, DateTime Stamp, ListViewItem Item)> work, CancellationToken token)
@@ -765,7 +806,6 @@ internal sealed class HistoryForm : Form
             loading?.Dispose();
             _watcher?.Dispose();
             _reloadTimer.Dispose();
-            _slideTimer.Dispose();
             _closeTimer.Dispose();
             _menu.Dispose();
             _thumbs.Dispose();

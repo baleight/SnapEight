@@ -92,6 +92,15 @@ internal static unsafe partial class User32
     public const uint GW_HWNDNEXT = 2, GW_CHILD = 5;
     public const int GWL_EXSTYLE = -20;
     public const long WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80;
+    public const int WS_EX_LAYERED = 0x80000;
+    private const uint LWA_ALPHA = 2;
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetLayeredWindowAttributes(IntPtr hwnd, uint colorKey, byte alpha, uint flags);
+
+    /// <summary>Opacità di una finestra <see cref="WS_EX_LAYERED"/>; prima della prima chiamata la finestra non si vede.</summary>
+    public static void SetWindowAlpha(IntPtr hwnd, byte alpha) => SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
     public const int CURSOR_SHOWING = 1;
 
     [LibraryImport("user32.dll", SetLastError = true)]

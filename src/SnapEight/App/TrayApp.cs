@@ -138,7 +138,7 @@ internal sealed class TrayApp : IDisposable
         {
             case "Region": _app.Execute(AppCommand.CaptureRegion); break;
             case "Settings": _app.Execute(AppCommand.Settings); break;
-            default: _app.Execute(AppCommand.OpenFolder); break;
+            case "OpenFolder": _app.Execute(AppCommand.OpenFolder); break;
         }
     }
 

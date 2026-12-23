@@ -93,8 +93,9 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Prove da riga di comando:** `--region`, `--scroll`, `--window`, `--activewindow`, `--fullscreen`, `--monitor N|all`, `--last`,
   `--ocr`, `--file <img>`, `--clipboard`, `--settings`, `--history`, `--exit` vengono inoltrati all'istanza attiva.
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Si apre da solo dopo ogni cattura salvata nella cartella, con la cattura
-  selezionata (`AppController.Capture` → `ShowHistory(path)`), al posto della notifica "Salvato"; non se tra le destinazioni c'è l'editor. Pannello senza bordo in basso a destra che sale dal bordo
-  con un'animazione e si chiude perdendo il fuoco; lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
+  selezionata (`AppController.Capture` → `ShowHistory(path)`), al posto della notifica "Salvato"; non se tra le destinazioni c'è l'editor. Pannello senza bordo in basso a destra che compare salendo
+  di 96 px mentre sfuma (`SlideLoop`: un passo per fotogramma con `DwmFlush`; finestra sempre `WS_EX_LAYERED`, mai `Opacity`; le miniature aspettano la fine)
+  e si chiude perdendo il fuoco; il doppio clic sull'icona non fa nulla (`TrayDoubleClick`); lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
   le miniature si preparano in background e restano in cache finché il pannello è aperto. La riga selezionata mostra Copia e Modifica; in basso c'è il suggerimento per importare (numero di catture e cartella nel suggerimento al passaggio del mouse). Si importano immagini trascinandole o con Ctrl+V
   (`Destinations.ImportFile`); se il fuoco va a un'altra finestra col tasto premuto, la chiusura aspetta il rilascio (può essere un trascinamento).
 - **Default:** destinazioni File + Appunti, cursore escluso, cartella `Immagini\SnapEight` (`AppSettings.DefaultOutputFolder`). `AppSettings.DefaultsVersion` + `MigrateDefaults`

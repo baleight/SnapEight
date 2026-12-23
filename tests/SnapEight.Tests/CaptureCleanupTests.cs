@@ -107,4 +107,19 @@ public class CaptureCleanupTests : IDisposable
         File.WriteAllText(path, """{ "DefaultsVersion": 1 }""");
         Assert.False(AppSettings.LoadFrom(path, portable: true).MoveOldCaptures);
     }
+
+    [Fact]
+    public void Tray_double_click_no_longer_opens_the_folder()
+    {
+        string path = Path.Combine(_folder, "settings.json");
+        Assert.Equal("None", new AppSettings().TrayDoubleClick);
+        File.WriteAllText(path, """{ "DefaultsVersion": 2, "TrayDoubleClick": "OpenFolder" }""");
+        Assert.Equal("None", AppSettings.LoadFrom(path).TrayDoubleClick);
+
+        // Le altre scelte restano, e anche la cartella se scelta dopo la migrazione
+        File.WriteAllText(path, """{ "DefaultsVersion": 2, "TrayDoubleClick": "Region" }""");
+        Assert.Equal("Region", AppSettings.LoadFrom(path).TrayDoubleClick);
+        File.WriteAllText(path, """{ "DefaultsVersion": 3, "TrayDoubleClick": "OpenFolder" }""");
+        Assert.Equal("OpenFolder", AppSettings.LoadFrom(path).TrayDoubleClick);
+    }
 }

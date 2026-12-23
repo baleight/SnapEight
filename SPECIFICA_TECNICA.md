@@ -138,7 +138,7 @@ Riferimenti: `CaptureWindow.xaml.cs` in Greenshot e `docs\vNext\capture-user-gui
 | Hotkey globali | Regione `Stamp`, Finestra `Alt+Stamp`, Schermo intero `Ctrl+Stamp`, Ultima regione `Shift+Stamp`, tutte configurabili | **P0** |
 | Meccanismo hotkey | Greenshot usa un hook di tastiera di basso livello (`WH_KEYBOARD_LL`, accordi multipli). Per il clone basta **`RegisterHotKey`**, più semplice e senza costo su ogni tasto. Il PrintScreen va gestito disattivando l'opzione di Windows 11 "Usa Stamp per aprire lo Strumento di cattura" (`HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled=0`); il programma deve proporlo. | **P0** |
 | Icona tray | Clic sinistro: storico catture (§2.7). Tasto destro, menu: Cattura regione / ultima regione / finestra / schermo intero (sottomenu per monitor) / finestra dall'elenco · Apri file · Apri dagli appunti · Apri cartella catture · Impostazioni · Info · Esci | **P0** |
-| Clic e doppio clic sul tray | Clic apre il menu; doppio clic apre la cartella delle catture (configurabili) | **P0** |
+| Clic e doppio clic sul tray | Clic apre lo storico; doppio clic non fa nulla (configurabile: cartella catture, cattura regione, impostazioni) | **P0** |
 | Avvio con Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con l'argomento `--autostart` | **P0** |
 | Istanza singola | Mutex con nome. La seconda istanza passa i propri argomenti alla prima, per esempio con `WM_COPYDATA` o con una named pipe minimale. | **P0** |
 | Riga di comando | `app.exe --region`, `--window`, `--fullscreen [--monitor N]`, `--rect x;y;w;h`, `--out <file>`, `--clipboard`, `--file <img>` (ispirata alla CLI di Screenpresso e a `greenshot-cli`) | P1 |

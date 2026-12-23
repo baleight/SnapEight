@@ -265,6 +265,7 @@
   "settings.language": "Lingua",
   "settings.autostart": "Avvia con Windows",
   "settings.trayDoubleClick": "Doppio clic sull'icona",
+  "settings.trayDoubleClickNone": "Non fare nulla",
   "settings.theme": "Tema",
   "settings.themeSystem": "Come Windows",
   "settings.themeLight": "Chiaro",
