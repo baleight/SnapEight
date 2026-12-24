@@ -712,10 +712,13 @@ internal sealed class ObfuscateDrawable : Drawable
     }
 }
 
-/// <summary>Un'immagine incollata o trascinata nell'editor. La bitmap è condivisa tra le copie dell'oggetto.</summary>
+/// <summary>
+/// Un'immagine incollata o trascinata nell'editor. La bitmap è condivisa tra le copie dell'oggetto: non si modifica,
+/// si sostituisce (ruota e ritaglia).
+/// </summary>
 internal sealed class ImageDrawable(Bitmap image) : Drawable
 {
-    public Bitmap Image { get; } = image;
+    public Bitmap Image { get; set; } = image;
 
     public override ToolKind Kind => ToolKind.Image;
     public override StyleProps Uses => StyleProps.None;

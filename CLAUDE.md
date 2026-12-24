@@ -76,7 +76,9 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
   testo ruotato), legge le righe in parallelo e libera i modelli dopo 90 s. `OcrHardware` dà il riscontro all'utente: stima dal processore prima,
   prova vera dopo (stessa immagine letta dai due motori). Spento e salvato, i modelli si cancellano. Su un Ryzen 7 3700X: 0,4–0,6 s per schermata
   contro 0,1 s di Windows.
-- **Evidenziatore, offuscamento e lente** lavorano solo sull'immagine di sfondo, non sugli altri oggetti.
+- **Immagini inserite:** stanno sullo stesso livello dello sfondo, in testa a `Items` (sotto ogni annotazione). Evidenziatore, offuscamento, lente
+  ed Estrai testo leggono `Surface.Composite()` (sfondo più immagini inserite), non gli altri oggetti; ruota, ritaglia e ritaglio inverso
+  ne cambiano anche i pixel (`ReplaceImage`, parametro `pixels`).
 - **Stili rapidi:** `Style.DefaultPresets` (di fabbrica) e `AppSettings.ToolPresets` (quelli dell'utente). Le anteprime di `PresetPanel`
   disegnano un oggetto campione col suo `Draw`: un nuovo stile o strumento compare corretto senza icone da preparare.
 - **Maniglie gialle** (`Drawable.AccentHandle`): coda del fumetto, puntatore del numero di passo, centro della lente.
@@ -95,7 +97,7 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - **Storico:** clic sinistro sull'icona del tray (menu sul tasto destro). Si apre da solo dopo ogni cattura salvata nella cartella, con la cattura
   selezionata (`AppController.Capture` → `ShowHistory(path)`), al posto della notifica "Salvato"; non se tra le destinazioni c'è l'editor. Pannello senza bordo in basso a destra che compare salendo
   di 96 px mentre sfuma (`SlideLoop`: un passo per fotogramma con `DwmFlush`; finestra sempre `WS_EX_LAYERED`, mai `Opacity`; le miniature aspettano la fine)
-  e si chiude perdendo il fuoco; il doppio clic sull'icona non fa nulla (`TrayDoubleClick`); lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
+  e si chiude perdendo il fuoco (o col pulsante "_" accanto a Impostazioni); il doppio clic sull'icona non fa nulla (`TrayDoubleClick`); lista scrollabile (owner-draw) dei file della cartella catture, al massimo 500;
   le miniature si preparano in background e restano in cache finché il pannello è aperto. La riga selezionata mostra Copia e Modifica; in basso c'è il suggerimento per importare (numero di catture e cartella nel suggerimento al passaggio del mouse). Si importano immagini trascinandole o con Ctrl+V
   (`Destinations.ImportFile`); se il fuoco va a un'altra finestra col tasto premuto, la chiusura aspetta il rilascio (può essere un trascinamento).
 - **Default:** destinazioni File + Appunti, cursore escluso, cartella `Immagini\SnapEight` (`AppSettings.DefaultOutputFolder`). `AppSettings.DefaultsVersion` + `MigrateDefaults`

@@ -389,8 +389,9 @@ internal sealed class HistoryForm : Form
         int size = _top.ImageScalingSize.Width;
         var ink = Theme.Current.Text;
         // Gli elementi allineati a destra si dispongono da destra verso sinistra: il primo aggiunto è il più esterno.
-        // Niente pulsanti Chiudi e Aggiorna: il pannello si chiude con Esc o perdendo il fuoco e si aggiorna da solo (F5 resta).
+        // "_" chiude il pannello (come Esc o perdendo il fuoco). Niente Aggiorna: si aggiorna da solo (F5 resta).
         _top.AddIcon("history.settings", Icons.Symbol(Symbols.Settings, size, ink), ShowSettingsPage);
+        _top.AddIcon("history.close", Icons.Symbol(Symbols.Minimize, size, ink), Close, "Esc");
         _top.AddIcon("history.openFolder", Icons.Symbol(Symbols.FolderOpen, size, ink), () => _app.Execute(AppCommand.OpenFolder));
     }
 

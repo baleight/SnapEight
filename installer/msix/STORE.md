@@ -108,16 +108,14 @@ Partner Center chiede perché serve. Testo (in inglese, lo legge chi certifica):
 
 **Novità di questa versione:**
 
+> • Gli strumenti dell'editor (offusca, evidenzia, lente, Estrai testo, ruota, ritaglia) agiscono anche sulle immagini inserite
+> • "Copia ed esci" salva anche le ultime modifiche prima di copiare
+> • Nuovo pulsante "_" per chiudere lo Storico Catture
+
+Da aggiungere in fondo solo se la 0.1.14 non è mai stata pubblicata nello Store:
+
 > • Cattura a scorrimento rinnovata: le aree che scorrono si evidenziano da sole e un clic cattura tutta la pagina
 > • Giunte più precise anche con video, intestazioni, banner e pulsanti fissi
-> • Lo Storico Catture compare in modo più fluido
-> • Il doppio clic sull'icona nel tray non apre più la cartella (si può riattivare nelle impostazioni)
-
-Da aggiungere in fondo solo se la 0.1.13 non è mai stata pubblicata nello Store:
-
-> • Nuovo aspetto in stile Windows 11, con icone nuove, in tema chiaro e scuro
-> • OCR: gli elementi affiancati restano sulla stessa riga e le tabelle si incollano in colonne
-> • Riconoscimento migliorato facoltativo (PP-OCRv5), da attivare in Impostazioni → OCR
 
 ## 6. Scheda, inglese (en-US)
 
@@ -175,16 +173,14 @@ Da aggiungere in fondo solo se la 0.1.13 non è mai stata pubblicata nello Store
 
 **What's new in this version:**
 
+> • Editor tools (blur, highlighter, magnifier, text recognition, rotate, crop) now work on inserted images too
+> • "Copy and exit" also saves your latest changes before copying
+> • New "_" button to close the Capture History
+
+Add at the end only if 0.1.14 was never published in the Store:
+
 > • Improved scrolling capture: scrollable areas are highlighted automatically and one click captures the whole page
 > • Cleaner seams, even with videos and fixed headers, banners and buttons
-> • The Capture History appears more smoothly
-> • Double-clicking the tray icon no longer opens the folder (you can turn it back on in the settings)
-
-Add at the end only if 0.1.13 was never published in the Store:
-
-> • New Windows 11 look with new icons, in light and dark theme
-> • OCR: side-by-side items stay on the same line, and tables paste as columns
-> • Optional enhanced recognition (PP-OCRv5), to turn on in Settings → OCR
 
 ## 7. Immagini
 

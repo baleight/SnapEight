@@ -627,17 +627,18 @@ internal sealed class EditorForm : Form
 
     private void CopyImage()
     {
-        using var image = _surface.Render();
-        ImageWriter.CopyToClipboard(image);
+        CopyRendered();
         ShowMessage(L.T("editor.copied"), null);
     }
 
-    private void CopyAndExit()
+    private void CopyRendered()
     {
-        using (var image = _surface.Render()) ImageWriter.CopyToClipboard(image);
-        _surface.Modified = false;
-        Close();
+        using var image = _surface.Render();
+        Destinations.CopyImage(image, _app);
     }
+
+    /// <summary>Salva le modifiche in sospeso (finiscono anche nel file e nello storico), copia e chiude.</summary>
+    private void CopyAndExit() => _ = SaveThenCloseAsync(copy: true);
 
     private void ScheduleAutoSave()
     {
@@ -899,7 +900,9 @@ internal sealed class EditorForm : Form
         ShowMessage(L.T("ocr.working"), null);
         try
         {
-            using var copy = new Bitmap(_surface.Image);
+            // Si legge anche dalle immagini inserite; il bianco sta sotto le zone trasparenti della tela allargata
+            using var opaque = ImageWriter.Flatten(_surface.Composite(), Color.White);
+            using var copy = new Bitmap(opaque);
             var lines = await TextRecognizer.RecognizeLinesAsync(copy, _app.Settings);
             if (IsDisposed) return;
             var layer = new TextLayer(lines);
@@ -1142,7 +1145,8 @@ internal sealed class EditorForm : Form
     /// <summary>
     /// Salva e chiude l'editor. Se il salvataggio non riesce (o viene annullato) chiede se chiudere senza salvare.
     /// </summary>
-    private async Task SaveThenCloseAsync()
+    /// <param name="copy">Copia l'immagine negli appunti dopo il salvataggio, che con "copia il percorso" li sovrascriverebbe.</param>
+    private async Task SaveThenCloseAsync(bool copy = false)
     {
         if (_closing) return;
         _closing = true;
@@ -1152,9 +1156,24 @@ internal sealed class EditorForm : Form
             while (_saving) await Task.Delay(50);
             if (IsDisposed) return;
             _surface.CommitText();
-            if (_surface.Modified && !await SaveAsync(false))
+            bool failed = _surface.Modified && !await SaveAsync(false);
+            if (IsDisposed) return;
+            if (copy)
             {
-                if (IsDisposed) return;
+                try
+                {
+                    CopyRendered();
+                }
+                catch (Exception ex)
+                {
+                    // Senza copia la finestra resta aperta: chiudendo si perderebbe ciò che si voleva incollare
+                    Log.Error("Copia negli appunti dall'editor fallita", ex);
+                    MessageBox.Show(this, ex.Message, L.T("dest.failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+            }
+            if (failed)
+            {
                 if (MessageBox.Show(this, L.T("editor.closeUnsaved", _title), "SnapEight", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
                 _discardChanges = true;
             }

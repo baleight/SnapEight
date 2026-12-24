@@ -20,6 +20,11 @@ internal sealed class Surface : Control
     private readonly UndoStack _history = new();
     private readonly List<Bitmap> _ownedImages = [];
     private int _imageVersion;
+    // Sfondo composto (immagine più immagini inserite) e ciò da cui è stato fatto
+    private Bitmap? _composite;
+    private Bitmap? _compositeBase;
+    private List<(Bitmap, RectangleF)> _compositeParts = [];
+    private int _compositeVersion;
     private float _zoom = 1f;
     private ToolKind _tool = ToolKind.Select;
 
@@ -272,6 +277,7 @@ internal sealed class Surface : Control
     {
         // L'allargamento della tela fa parte dello stesso passo: un Annulla toglie entrambe le cose
         var grown = GrowCanvasToFit();
+        KeepImagesAtBottom();
         _history.Push(new Edit(key, before, Snapshot()), Image);
         Modified = true;
         if (Items.Count > before.Items.Count && Selection.Count > 0) _pending = [.. Selection];
@@ -284,6 +290,61 @@ internal sealed class Surface : Control
         }
         Invalidate();
         OnStateChanged();
+    }
+
+    /// <summary>
+    /// Le immagini inserite stanno sullo stesso livello dello sfondo: in testa all'elenco (nel loro ordine),
+    /// sotto tutte le annotazioni.
+    /// </summary>
+    private void KeepImagesAtBottom() => Items = [.. Items.OrderBy(item => item is ImageDrawable ? 0 : 1)];
+
+    /// <summary>
+    /// Lo sfondo su cui lavorano evidenziatore, offuscamento, lente ed Estrai testo: l'immagine più quelle inserite.
+    /// Senza immagini inserite è <see cref="Image"/>. La bitmap resta della superficie.
+    /// </summary>
+    internal Bitmap Composite()
+    {
+        var parts = Items.OfType<ImageDrawable>().Select(item => (item.Image, item.Bounds)).ToList();
+        if (parts.Count == 0) return Image;
+        if (_composite is not null && ReferenceEquals(_compositeBase, Image) && _compositeParts.SequenceEqual(parts)) return _composite;
+
+        // Trascinando un'immagine si ridisegna sulla stessa bitmap
+        if (_composite?.Size != Image.Size)
+        {
+            _composite?.Dispose();
+            _composite = new Bitmap(Image.Width, Image.Height, PixelFormat.Format32bppArgb);
+        }
+        using (var g = Graphics.FromImage(_composite))
+        {
+            DrawBackground(g);
+            var context = new DrawContext(Image, _imageVersion, StepStart);
+            foreach (var picture in Items.OfType<ImageDrawable>()) picture.Draw(g, context);
+        }
+        _compositeBase = Image;
+        _compositeParts = parts;
+        _compositeVersion++;
+        return _composite;
+    }
+
+    /// <summary>L'immagine di sfondo pixel per pixel; poi il disegno passa alle impostazioni degli oggetti.</summary>
+    private void DrawBackground(Graphics g)
+    {
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.DrawImage(Image, new Rectangle(Point.Empty, Image.Size), new Rectangle(Point.Empty, Image.Size), GraphicsUnit.Pixel);
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.PixelOffsetMode = PixelOffsetMode.Default;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+    }
+
+    private DrawContext CreateDrawContext()
+    {
+        // Lo sfondo composto si prepara solo se c'è uno strumento che lo legge
+        var background = Items.Any(item => item is HighlightDrawable or ObfuscateDrawable or MagnifierDrawable) ? Composite() : Image;
+        // Versioni pari per l'immagine, dispari per il composto: la cache dell'offuscamento non le confonde
+        int version = ReferenceEquals(background, Image) ? _imageVersion * 2 : _compositeVersion * 2 + 1;
+        return new DrawContext(background, version, StepStart);
     }
 
     /// <summary>
@@ -616,6 +677,7 @@ internal sealed class Surface : Control
     public void LoadItems(IEnumerable<Drawable> items, int stepStart)
     {
         Items = [.. items];
+        KeepImagesAtBottom();
         StepStart = stepStart;
         foreach (var image in Items.OfType<ImageDrawable>().Select(item => item.Image).Distinct())
         {
@@ -665,7 +727,8 @@ internal sealed class Surface : Control
 
     // ---- operazioni sull'immagine ----------------------------------------------------------
 
-    private void ReplaceImage(Bitmap image, Func<PointF, PointF> map, Func<Drawable, bool>? keep = null)
+    /// <param name="pixels">Cosa fare ai pixel di ogni immagine inserita, prima che <paramref name="map"/> ne sposti il riquadro.</param>
+    private void ReplaceImage(Bitmap image, Func<PointF, PointF> map, Func<Drawable, bool>? keep = null, Action<ImageDrawable>? pixels = null)
     {
         Apply("", () =>
         {
@@ -673,6 +736,10 @@ internal sealed class Surface : Control
             {
                 Items.RemoveAll(item => !keep(item));
                 Selection.RemoveAll(item => !Items.Contains(item));
+            }
+            if (pixels is not null)
+            {
+                foreach (var picture in Items.OfType<ImageDrawable>()) pixels(picture);
             }
             Items.ForEach(item => item.Map(map));
             Image = image;
@@ -687,7 +754,8 @@ internal sealed class Surface : Control
     public void ApplyCrop()
     {
         if (CropArea is not { Width: > 0, Height: > 0 } area) return;
-        ReplaceImage(ImageOps.Crop(Image, area), p => new PointF(p.X - area.X, p.Y - area.Y), item => item.Bounds.IntersectsWith(area));
+        ReplaceImage(ImageOps.Crop(Image, area), p => new PointF(p.X - area.X, p.Y - area.Y), item => item.Bounds.IntersectsWith(area),
+            picture => CropPicture(picture, area));
         Tool = ToolKind.Select;
     }
 
@@ -724,7 +792,8 @@ internal sealed class Surface : Control
         int start = vertical ? area.X : area.Y, length = vertical ? area.Width : area.Height;
         ReplaceImage(ImageOps.CutOut(Image, start, length, vertical),
             p => ImageOps.CutOutPoint(p, start, length, vertical),
-            item => !ImageOps.InsideCut(item.Bounds, start, length, vertical));
+            item => !ImageOps.InsideCut(item.Bounds, start, length, vertical),
+            picture => CutPicture(picture, start, length, vertical));
         Tool = ToolKind.Select;
     }
 
@@ -743,7 +812,43 @@ internal sealed class Surface : Control
     public void RotateImage(bool clockwise)
     {
         var size = Image.Size;
-        ReplaceImage(ImageOps.Rotate(Image, clockwise), p => ImageOps.RotatePoint(p, size, clockwise));
+        ReplaceImage(ImageOps.Rotate(Image, clockwise), p => ImageOps.RotatePoint(p, size, clockwise),
+            pixels: picture => SetPicture(picture, ImageOps.Rotate(picture.Image, clockwise)));
+    }
+
+    /// <summary>Nuovi pixel per un'immagine inserita; i passi precedenti della cronologia tengono i vecchi.</summary>
+    private void SetPicture(ImageDrawable picture, Bitmap image)
+    {
+        _ownedImages.Add(image);
+        picture.Image = image;
+    }
+
+    /// <summary>Ritaglia: dell'immagine inserita resta solo la parte dentro l'area, altrimenti la tela si riallargherebbe.</summary>
+    private void CropPicture(ImageDrawable picture, Rectangle area)
+    {
+        var bounds = picture.Bounds;
+        var visible = RectangleF.Intersect(bounds, area);
+        if (visible == bounds || visible.Width <= 0 || visible.Height <= 0) return;
+        float sx = picture.Image.Width / bounds.Width, sy = picture.Image.Height / bounds.Height;
+        int left = Math.Clamp((int)Math.Round((visible.Left - bounds.Left) * sx), 0, picture.Image.Width - 1);
+        int top = Math.Clamp((int)Math.Round((visible.Top - bounds.Top) * sy), 0, picture.Image.Height - 1);
+        int width = Math.Max(1, (int)Math.Round(visible.Width * sx)), height = Math.Max(1, (int)Math.Round(visible.Height * sy));
+        SetPicture(picture, ImageOps.Crop(picture.Image, new Rectangle(left, top, width, height)));
+        picture.Bounds = visible;
+    }
+
+    /// <summary>Ritaglio inverso: toglie dai pixel dell'immagine inserita la parte di striscia che la attraversa.</summary>
+    private void CutPicture(ImageDrawable picture, int start, int length, bool vertical)
+    {
+        var bounds = picture.Bounds;
+        float near = vertical ? bounds.Left : bounds.Top, extent = vertical ? bounds.Width : bounds.Height;
+        float from = Math.Max(near, start), to = Math.Min(near + extent, start + length);
+        if (to <= from) return;
+        int size = vertical ? picture.Image.Width : picture.Image.Height;
+        float scale = size / extent;
+        int first = (int)Math.Round((from - near) * scale);
+        int count = Math.Min((int)Math.Round((to - from) * scale), Math.Min(size - first, size - 1));
+        if (count > 0) SetPicture(picture, ImageOps.CutOut(picture.Image, first, count, vertical));
     }
 
     public void AddBorder(int thickness, Color color) =>
@@ -756,14 +861,8 @@ internal sealed class Surface : Control
         EndPolyline();
         var result = new Bitmap(Image.Width, Image.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(result);
-        g.CompositingMode = CompositingMode.SourceCopy;
-        g.PixelOffsetMode = PixelOffsetMode.Half;
-        g.InterpolationMode = InterpolationMode.NearestNeighbor;
-        g.DrawImage(Image, new Rectangle(Point.Empty, Image.Size), new Rectangle(Point.Empty, Image.Size), GraphicsUnit.Pixel);
-        g.CompositingMode = CompositingMode.SourceOver;
-        g.PixelOffsetMode = PixelOffsetMode.Default;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        var context = new DrawContext(Image, _imageVersion, StepStart);
+        DrawBackground(g);
+        var context = CreateDrawContext();
         foreach (var item in Items) item.Draw(g, context);
         return result;
     }
@@ -805,7 +904,7 @@ internal sealed class Surface : Control
 
         g.PixelOffsetMode = PixelOffsetMode.Default;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        var context = new DrawContext(Image, _imageVersion, StepStart);
+        var context = CreateDrawContext();
         var visible = RectangleF.Inflate(source, 2, 2);
         foreach (var item in Items)
         {
@@ -1484,6 +1583,7 @@ internal sealed class Surface : Control
         {
             var images = _history.Images().Append(Image).Concat(_ownedImages).Distinct().ToList();
             images.ForEach(image => image.Dispose());
+            _composite?.Dispose();
             _checker.Dispose();
         }
         base.Dispose(disposing);

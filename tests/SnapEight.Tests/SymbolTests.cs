@@ -27,7 +27,8 @@ public class SymbolTests
         // Griglia di 960 unità con l'origine in basso a sinistra: x da 0 a 960, y da -960 a 0
         Assert.True(bounds.Left >= 0 && bounds.Right <= 960, $"{name}: x {bounds.Left}..{bounds.Right}");
         Assert.True(bounds.Top >= -960 && bounds.Bottom <= 0, $"{name}: y {bounds.Top}..{bounds.Bottom}");
-        Assert.True(bounds.Width > 300 && bounds.Height > 150, $"{name}: troppo piccola ({bounds.Width} x {bounds.Height})");
+        // "Riduci a icona" è un trattino: piatto per disegno
+        Assert.True(bounds.Width > 300 && (bounds.Height > 150 || name == nameof(Symbols.Minimize)), $"{name}: troppo piccola ({bounds.Width} x {bounds.Height})");
     }
 
     [Fact]
