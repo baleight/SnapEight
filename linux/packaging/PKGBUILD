@@ -1,0 +1,38 @@
+# Maintainer: baleight
+# Compila dai sorgenti di questa cartella: si usa con ./package.sh
+pkgname=snapeight
+pkgver=0.1.15
+pkgrel=2
+pkgdesc="Screen capture, annotation and OCR for niri and wlroots compositors"
+arch=(x86_64)
+url="https://github.com/baleight/SnapEight"
+license=(MIT)
+depends=(dotnet-runtime fontconfig wl-clipboard libnotify glib2 xdg-utils libx11 libice libsm)
+makedepends=(dotnet-sdk cargo)
+optdepends=('tesseract: text recognition'
+            'tesseract-data-ita: Italian text recognition'
+            'tesseract-data-eng: English text recognition'
+            'onnxruntime-cpu: enhanced text recognition (PP-OCRv5)'
+            'sound-theme-freedesktop: shutter sound'
+            'noto-fonts-emoji: color emoji stamps'
+            'xdg-desktop-portal: file dialogs and desktop theme')
+options=(!strip !debug)
+_root="$startdir/.."
+
+build() {
+  # Nei file compilati non devono restare i percorsi di questo computer
+  export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$_root=/snapeight"
+  SNAPEIGHT_BUILD="$srcdir/build" dotnet publish "$_root/src/SnapEight.Linux/SnapEight.Linux.csproj" \
+    -c Release -p:Version="$pkgver" -p:DebugType=none -p:PathMap="$(realpath "$_root")=/snapeight" -o "$srcdir/app"
+}
+
+package() {
+  install -d "$pkgdir/usr/lib/snapeight" "$pkgdir/usr/bin"
+  cp -r "$srcdir/app/." "$pkgdir/usr/lib/snapeight/"
+  rm -f "$pkgdir"/usr/lib/snapeight/*.pdb
+  chmod 755 "$pkgdir/usr/lib/snapeight/snapeight" "$pkgdir/usr/lib/snapeight/snapeight-overlay"
+  ln -s /usr/lib/snapeight/snapeight "$pkgdir/usr/bin/snapeight"
+  install -Dm644 "$startdir/snapeight.desktop" "$pkgdir/usr/share/applications/snapeight.desktop"
+  install -Dm644 "$_root/src/SnapEight.Linux/App/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/snapeight.png"
+  install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/snapeight/LICENSE"
+}

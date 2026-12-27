@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>snapeight</AssemblyName>
+    <RootNamespace>SnapEight</RootNamespace>
+    <Version>0.1.15</Version>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+    <!-- Avvio più rapido: il codice arriva già compilato -->
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Release'">true</PublishReadyToRun>
+    <RollForward>Major</RollForward>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Wayland" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Controls.ColorPicker" Version="12.2.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Gli stessi spazi dei nomi che i file condivisi con Windows trovano già pronti -->
+    <Using Include="System.Drawing" />
+    <!-- Dentro un controllo di Avalonia "Theme" è una sua proprietà -->
+    <Using Include="SnapEight.App.Theme" Alias="AppTheme" />
+    <EmbeddedResource Include="Localization\*.json" LogicalName="lang.%(Filename).json" />
+    <EmbeddedResource Include="App\icon.png" LogicalName="app.png" />
+    <InternalsVisibleTo Include="SnapEight.Linux.Tests" />
+  </ItemGroup>
+
+  <!-- L'helper in Rust va accanto al programma; si ricompila solo se i suoi sorgenti sono cambiati -->
+  <PropertyGroup>
+    <OverlaySource>$(MSBuildProjectDirectory)/../../overlay</OverlaySource>
+    <OverlayBinary>$(BuildRoot)/overlay/release/snapeight-overlay</OverlayBinary>
+  </PropertyGroup>
+  <ItemGroup>
+    <OverlayFile Include="$(OverlaySource)/src/*.rs;$(OverlaySource)/Cargo.toml;$(OverlaySource)/Cargo.lock" />
+  </ItemGroup>
+  <Target Name="BuildOverlay" Inputs="@(OverlayFile)" Outputs="$(OverlayBinary)">
+    <Exec Command="cargo build --release --locked --target-dir &quot;$(BuildRoot)/overlay&quot;" WorkingDirectory="$(OverlaySource)" StandardOutputImportance="low" StandardErrorImportance="low" />
+    <Touch Files="$(OverlayBinary)" />
+  </Target>
+  <Target Name="IncludeOverlay" BeforeTargets="AssignTargetPaths" DependsOnTargets="BuildOverlay">
+    <ItemGroup>
+      <None Include="$(OverlayBinary)" Link="snapeight-overlay" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+</Project>

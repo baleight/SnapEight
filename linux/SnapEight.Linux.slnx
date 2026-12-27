@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/SnapEight.Linux/SnapEight.Linux.csproj" />
+  <Project Path="tests/SnapEight.Linux.Tests/SnapEight.Linux.Tests.csproj" />
+</Solution>

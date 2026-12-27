@@ -24,6 +24,12 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 - JSON solo con il contesto generato `AppJsonContext` (niente reflection).
 - Commenti e messaggi di log in italiano.
 
+## Linux
+
+`linux/` contiene un'app separata (Avalonia più un helper in Rust) con il suo `CLAUDE.md`: i file in comune sono copie adattate.
+Le release Linux usano tag `linux-vX.Y.Z` e **non** devono essere "Latest" (`gh release create --latest=false`): `UpdateChecker` legge
+`releases/latest` e si aspetta l'installer per Windows.
+
 ## Struttura
 
 | Cartella | Contenuto |

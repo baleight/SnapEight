@@ -69,6 +69,15 @@ Requisiti: Windows 10 (2004) o Windows 11, 64 bit.
 Windows SmartScreen può avvisare che l'editore non è riconosciuto: l'installer non ha un certificato a pagamento.
 Puoi verificarne l'autenticità con la firma qui sotto.
 
+### Linux (CachyOS, Arch)
+
+C'è anche una versione per Linux, per niri e i compositor Wayland basati su wlroots, in [`linux/`](linux/README.md).
+Scarica il pacchetto `.pkg.tar.zst` dalla [release per Linux](https://github.com/baleight/SnapEight/releases/tag/linux-v0.1.15) e installalo:
+
+```sh
+sudo pacman -U snapeight-0.1.15-2-x86_64.pkg.tar.zst
+```
+
 ## Sicurezza e privacy
 
 - **Nessun dato inviato:** niente account, niente statistiche d'uso. L'unica richiesta in rete è il controllo degli aggiornamenti
@@ -143,3 +152,6 @@ I modelli del riconoscimento migliorato sono [PP-OCRv5 di PaddleOCR](https://git
   public key built into the app.
 
 [Download the latest release](https://github.com/baleight/SnapEight/releases/latest) · MIT license.
+
+**Linux (CachyOS, Arch):** a separate version for niri and wlroots-based Wayland compositors lives in [`linux/`](linux/README.md);
+get the `.pkg.tar.zst` from the [Linux release](https://github.com/baleight/SnapEight/releases/tag/linux-v0.1.15) and install it with `sudo pacman -U`.

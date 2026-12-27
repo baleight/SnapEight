@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Application
+Name=SnapEight
+Comment=Screen capture, annotation and OCR
+Comment[it]=Cattura schermo, annotazioni e OCR
+Exec=snapeight --history
+Icon=snapeight
+Terminal=false
+Categories=Graphics;
+Keywords=screenshot;capture;ocr;annotate;cattura;schermata;
+StartupWMClass=snapeight
+Actions=region;text;scroll;settings;
+
+[Desktop Action region]
+Name=Capture region
+Name[it]=Cattura regione
+Exec=snapeight --region
+
+[Desktop Action text]
+Name=Capture text (OCR)
+Name[it]=Cattura testo (OCR)
+Exec=snapeight --ocr
+
+[Desktop Action scroll]
+Name=Scrolling capture
+Name[it]=Cattura a scorrimento
+Exec=snapeight --scroll
+
+[Desktop Action settings]
+Name=Settings
+Name[it]=Impostazioni
+Exec=snapeight --settings
