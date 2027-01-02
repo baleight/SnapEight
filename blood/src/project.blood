@@ -1,0 +1,287 @@
+/// Gli oggetti dell'editor dentro il PNG salvato (chunk privato `snEd`), nello stesso formato di SnapEight:
+/// un file salvato da una delle due app si riapre modificabile nell'altra.
+namespace snap
+
+fn crc_table() -> Vec<u32> {
+    let t: Vec<u32> = []
+    for n in 0..256u32 {
+        let c = n
+        for _ in 0..8 { c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 } }
+        t.push(c)
+    }
+    t
+}
+pub fn crc32(data: [u8]) -> u32 {
+    let t = crc_table()
+    let c: u32 = 0xFFFFFFFF
+    for b in data { c = t[((c ^ b.to_u32()) & 255).to_u64()] ^ (c >> 8) }
+    c ^ 0xFFFFFFFF
+}
+pub fn is_png(d: [u8]) -> bool { d.len >= 8 && d[0] == 0x89 && d[1] == 80 && d[2] == 78 && d[3] == 71 && d[4] == 13 && d[5] == 10 && d[6] == 26 && d[7] == 10 }
+fn be32(d: [u8], i: u64) -> u32 { (d[i].to_u32() << 24) | (d[i + 1].to_u32() << 16) | (d[i + 2].to_u32() << 8) | d[i + 3].to_u32() }
+fn push_be32(mut v: Vec<u8>, n: u32) { for s in [24u32, 16, 8, 0] { v.push(((n >> s) & 255).to_u8()) } }
+pub fn put_all(mut v: Vec<u8>, d: [u8]) { for b in d { v.push(b) } }
+fn type_is(d: [u8], i: u64, kind: str) -> bool {
+    for k in 0..4u64 { if d[i + 4 + k] != kind.byte(k) { return false } }
+    true
+}
+/// Inizio e lunghezza totale di ogni chunk fino a IEND; None se il file è rovinato.
+fn png_chunks(d: [u8]) -> Option<Vec<(u64, u64)>> {
+    if !is_png(d) { return .None }
+    let out: Vec<(u64, u64)> = []
+    let p: u64 = 8
+    while p + 12 <= d.len {
+        let n = be32(d, p).to_u64()
+        if n > 0x7FFFFFFF || p + 12 + n > d.len { return .None }
+        out.push((p, n + 12))
+        if type_is(d, p, "IEND") { return .Some(move out) }
+        p += n + 12
+    }
+    .None
+}
+/// Il PNG con un chunk in più subito prima di IEND; uno dello stesso tipo già presente viene tolto.
+pub fn png_insert(png: [u8], kind: str, data: [u8]) -> Option<Vec<u8>> {
+    let .Some(chunks) = png_chunks(png) else { return .None }
+    let out: Vec<u8> = Vec.with_capacity<u8>(png.len + data.len + 12)
+    put_all(mut out, png[0..8])
+    for c in chunks {
+        if type_is(png, c.0, kind) { continue }
+        if type_is(png, c.0, "IEND") {
+            push_be32(mut out, data.len.to_u32())
+            let from = out.len()
+            put_all(mut out, std.bytes.of_str(kind))
+            put_all(mut out, data)
+            let crc = crc32(out.view_of()[from..out.len()])
+            push_be32(mut out, crc)
+        }
+        put_all(mut out, png[c.0..c.0 + c.1])
+    }
+    .Some(move out)
+}
+pub fn png_read(png: [u8], kind: str) -> Option<Vec<u8>> {
+    let .Some(chunks) = png_chunks(png) else { return .None }
+    for c in chunks {
+        if !type_is(png, c.0, kind) { continue }
+        let end = c.0 + c.1 - 4
+        if crc32(png[c.0 + 4..end]) != be32(png, end) { return .None }
+        return .Some(png[c.0 + 8..end].to_vec())
+    }
+    .None
+}
+
+// ---- progetto -------------------------------------------------------------------------------
+
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
+struct ItemData {
+    kind: str = "", bounds: Option<Vec<f32>> = .None, style: Option<std.Map<str, str>> = .None, text: Option<str> = .None,
+    points: Option<Vec<f32>> = .None, tail: Option<Vec<f32>> = .None, pointer: Option<Vec<f32>> = .None, target: Option<Vec<f32>> = .None,
+    flip: Option<bool> = .None, stamp: Option<str> = .None, image: Option<i32> = .None,
+}
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
+struct ProjectData {
+    version: i32 = 0, width: i32 = 0, height: i32 = 0, step_start: i32 = 1,
+    background: Option<str> = .None, images: Option<Vec<str>> = .None, items: Option<Vec<ItemData>> = .None,
+}
+pub struct Project { background: Bmp, items: Vec<Item>, step_start: i32 }
+
+fn xy(p: PointF) -> Option<Vec<f32>> { .Some([p.x, p.y]) }
+fn point_at(v: Option<Vec<f32>>, i: u64) -> Option<PointF> {
+    let .Some(l) = v else { return .None }
+    if l.len() < i + 2 { .None } else { .Some(pt(l[i], l[i + 1])) }
+}
+fn to_data(i: Item, mut images: Vec<Bmp>) -> ItemData {
+    let d = ItemData { kind: tool_name(i.kind), bounds: .Some([i.r.x, i.r.y, i.r.w, i.r.h]), style: .Some(pairs_to_map(i.st.pairs())) }
+    match i.kind {
+        T_LINE | T_ARROW => { d.points = .Some([i.a.x, i.a.y, i.b.x, i.b.y]) }
+        T_FREEHAND | T_POLYLINE => {
+            let l: Vec<f32> = []
+            for p in i.pts {
+                l.push(p.x)
+                l.push(p.y)
+            }
+            d.points = .Some(move l)
+        }
+        T_BUBBLE => {
+            d.text = .Some(i.text.clone())
+            d.tail = xy(i.a)
+        }
+        T_TEXT => { d.text = .Some(i.text.clone()) }
+        T_STEP => { if i.on { d.pointer = xy(i.a) } }
+        T_MAGNIFIER => { d.target = xy(i.a) }
+        T_BRACE => { d.flip = .Some(i.on) }
+        T_STAMP => { d.stamp = .Some(i.stamp.clone()) }
+        T_IMAGE => {
+            let at: i32 = -1
+            for k in 0..images.len() { if images[k] == i.img { at = k.to_i32() } }
+            if at < 0 {
+                at = images.len().to_i32()
+                images.push(i.img)
+            }
+            d.image = .Some(at)
+        }
+        _ => {}
+    }
+    d
+}
+fn from_data(d: ItemData, images: [Bmp]) -> Option<Item> {
+    let kind = index_of(tool_names(), d.kind)
+    let .Some(b) = d.bounds else { return .None }
+    if b.len() != 4 || kind <= T_SELECT || kind == T_CROP || kind == T_CUTOUT { return .None }
+    let i = Item { kind, r: rf(b[0], b[1], b[2], b[3]) }
+    i.st = match d.style { .Some(m) => style_from(kind, map_to_pairs(m)), .None => default_style(kind) }
+    i.text = match d.text { .Some(s) => s.clone(), .None => "" }
+    match kind {
+        T_LINE | T_ARROW => {
+            let .Some(a) = point_at(d.points, 0) else { return .None }
+            let .Some(e) = point_at(d.points, 2) else { return .None }
+            i.a = a
+            i.b = e
+        }
+        T_FREEHAND | T_POLYLINE => {
+            if d.points is .Some(l) { for k in 0..l.len() / 2 { i.pts.push(pt(l[k * 2], l[k * 2 + 1])) } }
+        }
+        T_BUBBLE => {
+            let .Some(a) = point_at(d.tail, 0) else { return .None }
+            i.a = a
+        }
+        T_STEP => {
+            if point_at(d.pointer, 0) is .Some(a) {
+                i.a = a
+                i.on = true
+            }
+        }
+        T_MAGNIFIER => {
+            let .Some(a) = point_at(d.target, 0) else { return .None }
+            i.a = a
+            i.on = true
+        }
+        T_BRACE => { i.on = d.flip is .Some(true) }
+        T_STAMP => {
+            let .Some(s) = d.stamp else { return .None }
+            if !stamp_valid(s) { return .None }
+            i.stamp = s.clone()
+        }
+        T_IMAGE => {
+            let .Some(n) = d.image else { return .None }
+            if n < 0 || n.to_u64() >= images.len { return .None }
+            i.img = images[n.to_u64()]
+        }
+        _ => {}
+    }
+    .Some(move i)
+}
+fn png_text(b: Bmp) -> Option<str> needs { Win, Gp } {
+    let .Some(d) = encode_png(b) else { return .None }
+    .Some(std.enc.base64_str(d, .Standard))
+}
+fn png_from_text(s: str) -> Option<Bmp> needs { Win, Gp } {
+    let d = std.enc.base64_decode_vec(std.bytes.of_str(s), .Standard) ?? return .None
+    if !is_png(d) { return .None }
+    load_image(d)
+}
+/// Il PNG da scrivere: l'immagine finale con gli oggetti nel chunk (senza chunk se non ci sono oggetti).
+pub fn encode_project(rendered: Bmp, background: Bmp, items: [Item], step_start: i32) -> Option<Vec<u8>> needs { Win, Gp } {
+    let .Some(png) = encode_png(rendered) else { return .None }
+    if items.len == 0 { return .Some(move png) }
+    let pics: Vec<Bmp> = []
+    let data: Vec<ItemData> = []
+    for i in items { data.push(to_data(i, mut pics)) }
+    let images: Vec<str> = []
+    for p in pics { images.push(png_text(p) ?? return .None) }
+    let p = ProjectData { version: 1, width: background.w(), height: background.ht(), step_start, background: png_text(background), images: .Some(move images), items: .Some(move data) }
+    let json = std.json.encode<ProjectData>(p)
+    png_insert(png, "snEd", std.compress.deflate.deflate_zlib_level(std.bytes.of_str(json), 1))
+}
+/// Il progetto contenuto in un PNG, o None se non c'è o non si legge (si apre allora l'immagine normale).
+pub fn read_project(file: [u8]) -> Option<Project> needs { Win, Gp, Disk } {
+    let .Some(chunk) = png_read(file, "snEd") else { return .None }
+    if chunk.len() > 268435456 { return .None }
+    let .Some(json) = zlib_unpack(chunk, 536870912) else { return .None }
+    let d = std.json.decode_bytes<ProjectData>(json) catch { e => {
+        log_error("Lettura degli oggetti salvati nel PNG fallita: ${e.format()}")
+        return .None
+    } }
+    if d.version < 1 || !size_ok(d.width, d.height) { return .None }
+    let .Some(list) = d.items else { return .None }
+    if list.len() > 10000 { return .None }
+    for i in list {
+        if i.points is .Some(p) { if p.len() > 400000 { return .None } }
+        if i.text is .Some(s) { if s.len() > 300000 { return .None } }
+    }
+    let .Some(bt) = d.background else { return .None }
+    let .Some(bg) = png_from_text(bt) else { return .None }
+    let budget = MAX_PIXELS - bg.w().to_i64() * bg.ht().to_i64()
+    let pics: Vec<Bmp> = []
+    let good = bg.w() == d.width && bg.ht() == d.height
+    if d.images is .Some(l) {
+        for s in l {
+            if !good { break }
+            if png_from_text(s) is .Some(b) {
+                budget -= b.w().to_i64() * b.ht().to_i64()
+                pics.push(b)
+                if budget < 0 { good = false }
+            } else { good = false }
+        }
+    }
+    if !good {
+        bg.free()
+        for p in pics { p.free() }
+        log_error("Lettura degli oggetti salvati nel PNG fallita: immagini non valide")
+        return .None
+    }
+    let items: Vec<Item> = []
+    for i in list {
+        if from_data(i, pics) is .Some(x) { items.push(x.clone()) } else { log_info("Oggetto salvato non riconosciuto (${i.kind}): saltato") }
+    }
+    // Le immagini che nessun oggetto usa si liberano subito
+    for p in pics { if !items.any({ i => i.img == p }) { p.free() } }
+    .Some(Project { background: bg, items, step_start: iclamp(d.step_start, 0, 100000) })
+}
+
+test "png chunks" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        assert crc32(std.bytes.of_str("123456789")) == 0xCBF43926
+        let b = gradient(20, 10)
+        let png = encode_png(b) ?? []
+        let .Some(more) = png_insert(png, "snEd", [1, 2, 3]) else { assert false
+            return }
+        assert png_read(more, "snEd") == .Some([1, 2, 3]) && png_read(png, "snEd").is_none()
+        let twice = png_insert(more, "snEd", [9]) ?? []
+        assert png_read(twice, "snEd") == .Some([9]) && twice.len() == png.len() + 13
+        let n = more.len()
+        more[n - 14] = 77
+        assert png_read(more, "snEd").is_none()
+        assert load_image(twice).is_some()
+    }
+}
+test "every object survives a saved png" {
+    provide { Win, Gp, Disk } {
+        assert gdiplus_start()
+        let bg = gradient(200, 100)
+        let pic = gradient(30, 20)
+        let items: Vec<Item> = []
+        for k in T_RECT..TOOL_COUNT {
+            if k == T_CROP || k == T_CUTOUT { continue }
+            let i = Item { kind: k, r: rf(10.5, 20.0, 50.0, 30.0), st: default_style(k), a: pt(1.0, 2.0), b: pt(3.5, 4.0), on: k == T_STEP || k == T_MAGNIFIER || k == T_BRACE }
+            if k == T_TEXT || k == T_BUBBLE { i.text = "Perché\n\"ok\" ✓" }
+            if k == T_FREEHAND || k == T_POLYLINE { i.pts = [pt(1.0, 1.0), pt(2.5, 3.0), pt(9.0, 9.0)] }
+            if k == T_STAMP { i.stamp = stamps_classic()[0].clone() }
+            if k == T_IMAGE { i.img = pic }
+            i.st.thickness = 7
+            items.push(move i)
+        }
+        let png = encode_project(bg, bg, items, 4) ?? []
+        let .Some(p) = read_project(png) else { assert false
+            return }
+        assert p.items.len() == items.len() && p.step_start == 4 && p.background.w() == 200
+        for n in 0..items.len() {
+            let a = items[n].clone()
+            let b = p.items[n].clone()
+            assert a.kind == b.kind && a.r == b.r && a.st == b.st && a.text == b.text && a.pts == b.pts && a.stamp == b.stamp
+            if a.is_line() { assert a.a == b.a && a.b == b.b }
+            if a.kind == T_IMAGE { assert b.img.w() == 30 && b.img.pixel(29, 19) == pic.pixel(29, 19) }
+        }
+        assert read_project(encode_png(bg) ?? []).is_none()
+    }
+}

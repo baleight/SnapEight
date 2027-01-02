@@ -30,6 +30,11 @@ Prima di ricompilare va chiusa l'istanza attiva (`SnapEight.exe --exit`), altrim
 Le release Linux usano tag `linux-vX.Y.Z` e **non** devono essere "Latest" (`gh release create --latest=false`): `UpdateChecker` legge
 `releases/latest` e si aspetta l'installer per Windows.
 
+## Blood
+
+`blood/` contiene SnapBlood, la riscrittura in Blood che sostituirà la versione C# dopo le prove su vari PC (`blood/README.md`).
+Le release usano tag `blood-vX.Y.Z`, in anteprima e **non** "Latest" (`gh release create --prerelease --latest=false`), per lo stesso motivo di Linux.
+
 ## Struttura
 
 | Cartella | Contenuto |

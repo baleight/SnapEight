@@ -1,0 +1,487 @@
+/// Cattura a scorrimento: trova le aree che scorrono con UI Automation, le fa scorrere e cuce i fotogrammi.
+/// Ricerca e ciclo girano su altri thread: chi risponde è un altro programma, e può metterci tempo.
+namespace snap
+
+@derive(Copy) @repr(C) pub struct Variant { kind: u16 = 0, r1: u16 = 0, r2: u16 = 0, r3: u16 = 0, v: u64 = 0, x: u64 = 0 }
+
+// ---- UI Automation -------------------------------------------------------------------------------------------------
+
+/// Posizione di un'area in pixel dall'inizio del contenuto e posizione massima raggiungibile.
+@derive(Copy, Eq) pub struct ScrollPos { top: f64 = 0.0, max: f64 = 0.0 }
+pub fn scroll_pixels(percent: f64, view: f64, height: i32) -> Option<ScrollPos> {
+    if view <= 0.0 { return .None }
+    let max = height.to_f64() * 100.0 / view - height.to_f64()
+    if max < 0.0 { max = 0.0 }
+    let p = if percent < 0.0 { 0.0 } else if percent > 100.0 { 100.0 } else { percent }
+    .Some(ScrollPos { top: p / 100.0 * max, max })
+}
+/// Un elemento che scorre in verticale, ritagliato a ciò che si vede; .None se è troppo piccolo o non ha niente da far scorrere.
+pub fn visible_area(window: u64, win: Rect, found: Rect, view: f64, screen: Rect, work: Rect) -> Option<ScrollArea> {
+    let r = found.cross(win)
+    // Una finestra può finire sotto la barra delle applicazioni, che non deve entrare nell'immagine (a schermo intero invece la copre)
+    if !r.empty() && screen.covers(r) && !win.covers(screen) { r = r.cross(work) }
+    // Sotto queste misure non è un'area da catturare: testi troncati, elenchi a discesa, campi
+    if r.w < 120 || r.h < 100 || view <= 0.0 || view > 99.5 { return .None }
+    .Some(ScrollArea { window, r, content: std.f64.round_ties_even(found.h.to_f64() * 100.0 / view).to_i32(), full: found.h })
+}
+/// Vero se almeno un quarto dei punti di una griglia non è coperto da altre finestre.
+pub fn mostly_visible(windows: [WindowInfo], window: u64, r: Rect) -> bool {
+    let seen: i32 = 0
+    for i in 0..36i32 {
+        let k = top_at(windows, Point { x: r.x + r.w * (2 * (i % 6) + 1) / 12, y: r.y + r.h * (2 * (i / 6) + 1) / 12 })
+        if k >= 0 && windows[k.to_u64()].h == window { seen += 1 }
+    }
+    seen * 4 >= 36
+}
+fn cached_value(e: u64, what: i32) -> Variant needs { Win, Com } {
+    let v = Variant {}
+    let _ = Com.ui_cached(method(e, 12), e, what, mut v)
+    v
+}
+/// Le aree di una finestra che dichiarano di poter scorrere in verticale. Gli elementi restano di chi chiama.
+fn find_areas(windows: [WindowInfo], window: u64) -> Vec<ScrollArea> needs { Win, Com } {
+    let out: Vec<ScrollArea> = []
+    let win = Rect {}
+    for w in windows { if w.h == window { win = w.r } }
+    let ui = 0u64
+    if Win.co_create(guid(0xE22AD333, 0x460CB25F, 0x8105D083, 0xC9957310), 0, 1, guid(0x34723AFF, 0x49D00C9D, 0xB57A9698, 0x8ACDF82D), mut ui) < 0 || ui == 0 { return out }
+    // Un programma che non risponde non deve bloccare la ricerca: al massimo un secondo e mezzo
+    let _ = Com.call_i(method(ui, 61), ui, 1500)
+    let _ = Com.call_i(method(ui, 63), ui, 1500)
+    let clear = system_proc("oleaut32.dll", c"VariantClear")
+    let yes = 0u64
+    let cache = 0u64
+    let root = 0u64
+    let list = 0u64
+    let _ = Com.ui_condition(method(ui, 23), ui, 30058, Variant { kind: 11, v: 0xFFFF }, mut yes)
+    let _ = Com.call_out(method(ui, 20), ui, mut cache)
+    if yes != 0 && cache != 0 {
+        for p in [30001i32, 30055, 30056] { let _ = Com.call_i(method(cache, 3), cache, p) }
+        let _ = Com.call_p_out(method(ui, 6), ui, window, mut root)
+        if root != 0 { let _ = Com.ui_find(method(root, 8), root, 4, yes, cache, mut list) }
+    }
+    if list != 0 {
+        for i in 0..prop_u32(list, 3) {
+            let e = 0u64
+            let _ = Com.get_at(method(list, 4), list, i, mut e)
+            if e == 0 { continue }
+            let keep = false
+            let box_v = cached_value(e, 30001)
+            let r = RECT {}
+            let ok = Com.ui_rect(method(ui, 45), ui, box_v, mut r) >= 0 && box_v.kind != 0
+            if clear != 0 { let _ = Com.ui_clear(clear, box_v) }
+            let percent = cached_value(e, 30055)
+            let view = cached_value(e, 30056)
+            if ok && percent.kind == 5 && view.kind == 5 {
+                let c = r.rect().cross(win)
+                let center = Point { x: c.x + c.w / 2, y: c.y + c.h / 2 }
+                if visible_area(window, win, r.rect(), std.f64.from_bits(view.v), screen_at(center), work_area_at(center)) is .Some(a0) {
+                    let a = a0
+                    keep = mostly_visible(windows, window, a.r)
+                    for o in out { if o.r == a.r { keep = false } }
+                    a.element = e
+                    if keep { out.push(a) }
+                }
+            }
+            if !keep { com_release(e) }
+        }
+    }
+    for o in [list, root, cache, yes, ui] { com_release(o) }
+    out
+}
+fn scroll_pattern(e: u64) -> u64 needs { Win, Com } {
+    let p = 0u64
+    if Com.ui_pattern(method(e, 14), e, 10004, guid(0x88F4D42A, 0x459DE881, 0xBB737CA7, 0xDC027EBB), mut p) < 0 { 0 } else { p }
+}
+/// Dov'è adesso l'area; .None se il programma non risponde. La lunghezza si rilegge ogni volta: molte pagine si allungano scorrendo.
+fn ScrollArea.read(a: ScrollArea) -> Option<ScrollPos> needs { Win, Com } {
+    if a.element == 0 { return .None }
+    let p = scroll_pattern(a.element)
+    if p == 0 { return .None }
+    let percent: f64 = 0.0
+    let view: f64 = 0.0
+    let ok = Com.ui_number(method(p, 6), p, mut percent) >= 0 && Com.ui_number(method(p, 8), p, mut view) >= 0
+    com_release(p)
+    if ok { scroll_pixels(percent, view, a.full) } else { .None }
+}
+/// Scorre fino alla posizione data in pixel; false se il programma non lo permette.
+fn ScrollArea.scroll_to(a: ScrollArea, top: f64) -> bool needs { Win, Com } {
+    let now = a.read() ?? return false
+    if now.max <= 0.0 { return false }
+    let p = scroll_pattern(a.element)
+    if p == 0 { return false }
+    let to = top * 100.0 / now.max
+    let ok = Com.ui_scroll(method(p, 4), p, -1.0, if to < 0.0 { 0.0 } else if to > 100.0 { 100.0 } else { to }) >= 0
+    com_release(p)
+    ok
+}
+
+// ---- ricerca mentre l'overlay è aperto ---------------------------------------------------------------------------------
+
+pub fn run_areas(mut j: Job) needs { Win, Com } { j.areas = find_areas(j.windows, j.target) }
+/// Un giro di ricerca: un thread per finestra. I browser preparano l'albero di accessibilità solo quando qualcuno lo chiede:
+/// la prima lettura è spesso vuota, quindi si ripete, sempre più di rado, finché l'overlay è aperto.
+pub fn App.search_areas(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.overlay.is_empty() || !a.overlay[0].scroll { return }
+    // Gli oggetti di UI Automation vivono nell'apartment libero del processo, che resta aperto per tutti i thread di lavoro
+    if a.mta == 0 { let _ = Win.mta_usage(mut a.mta) }
+    if a.area_round == 0 {
+        a.area_from = now_ms()
+        a.area_pause = 300
+    }
+    a.area_round += 1
+    a.area_found = []
+    let wins = a.overlay[0].windows.clone()
+    for w in wins {
+        if start_job(Job { kind: J_AREAS, hwnd: a.main, who: a.area_round, target: w.h, windows: wins.clone() }) { a.area_left += 1 }
+    }
+    if a.area_left == 0 { a.area_round_done() }
+}
+pub fn App.areas_done(mut a: App, move j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    if j.who != a.area_round || a.overlay.is_empty() {
+        for x in j.areas { com_release(x.element) }
+        return
+    }
+    for x in j.areas { a.area_found.push(x) }
+    a.area_left -= 1
+    if a.area_left == 0 { a.area_round_done() }
+}
+fn App.area_round_done(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    // Nell'ordine delle finestre, dalla più in alto: i thread finiscono quando capita
+    let list: Vec<ScrollArea> = []
+    for w in a.overlay[0].windows { for x in a.area_found { if x.window == w.h { list.push(x) } } }
+    a.area_found = []
+    let ms = now_ms() - a.area_from
+    let searching = ms < 6000.0
+    let same = list.len() == a.area_refs.len()
+    if same { for i in 0..list.len() { if list[i].r != a.area_refs[i].r { same = false } } }
+    if a.area_round == 1 || !same || searching != a.overlay[0].searching {
+        log_info("Aree che scorrono: ${list.len()} dopo ${ms.to_i64()} ms")
+        a.overlay[0].set_areas(list.clone(), searching)
+        for x in a.area_refs { com_release(x.element) }
+        a.area_refs = list
+    } else { for x in list { com_release(x.element) } }
+    a.timer(TM_AREAS, a.area_pause.to_u32())
+    a.area_pause = imin(1500, a.area_pause * 3 / 2)
+}
+/// L'overlay si è chiuso: resta in mano solo l'area scelta.
+pub fn App.stop_areas(mut a: App, keep: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.stop(TM_AREAS)
+    for x in a.area_found { com_release(x.element) }
+    for x in a.area_refs { if x.element != keep { com_release(x.element) } }
+    a.area_found = []
+    a.area_refs = []
+    a.area_left = 0
+    // I lavori ancora in giro hanno un numero che non vale più
+    a.area_round = 0
+}
+
+// ---- il ciclo --------------------------------------------------------------------------------------------------------------
+
+const STOP_END: i32 = 0
+const STOP_USER: i32 = 1
+const STOP_LIMIT: i32 = 2
+const STOP_NO_MATCH: i32 = 3
+const STOP_NO_SCROLL: i32 = 4
+const POLL: u32 = 30
+// Quanto si scorre a ogni passo: abbastanza sovrapposizione per ritrovare la giunta e il contenuto sotto gli elementi fissi
+const STEP_RATIO: f64 = 0.6
+
+fn user_stopped() -> bool needs { Win } {
+    for k in [27i32, 1, 2] { if Win.async_key_state(k) < 0 { return true } }
+    false
+}
+/// Attende controllando Esc e i clic; false se l'utente ha fermato la cattura.
+fn pause(ms: u32) -> bool needs { Win } {
+    let left = ms
+    while left > 0 {
+        let n = if left < POLL { left } else { POLL }
+        Win.sleep(n)
+        if user_stopped() { return false }
+        left -= n
+    }
+    true
+}
+/// Scatti di rotellina per scorrere circa 2/3 della zona centrale; almeno 1, anche se il passo è ignoto.
+pub fn notches_for(per_notch: i32, central: i32) -> i32 { if per_notch <= 0 { 1 } else { imax(1, central * 2 / 3 / per_notch) } }
+/// Scatti per il prossimo passo. Al massimo il doppio dei precedenti: un passo parziale non deve farne partire centinaia.
+pub fn next_notches(last: i32, sent0: i32, central: i32) -> i32 {
+    let sent = imax(1, sent0)
+    imin(notches_for(last / sent, central), 2 * sent)
+}
+/// I pixel di una zona dello schermo, opachi.
+fn screen_pixels(d: Dib) -> Vec<u32> needs { Win } {
+    let _ = Win.gdi_flush()
+    let n = (d.w * d.h).to_u64()
+    let out: Vec<u32> = Vec.filled(n, 0)
+    let _ = Win.peek32(mut out, d.bits, n * 4)
+    for i in 0..n { out[i] = out[i] | 0xFF000000 }
+    out
+}
+/// Cattura ogni 30 ms finché due catture consecutive coincidono (al massimo 500 ms) e restituisce l'ultima; vuota se l'utente ha fermato.
+fn stable_frame(r: Rect) -> Vec<u32> needs { Win } {
+    let from = now_ms()
+    if !pause(POLL) { return [] }
+    let before = grab_screen(r)
+    while now_ms() - from < 500.0 {
+        if !pause(POLL) {
+            before.free()
+            return []
+        }
+        let now = grab_screen(r)
+        let _ = Win.gdi_flush()
+        let same = Win.compare(before.bits, now.bits, (r.w * r.h).to_u64() * 4) == 0
+        before.free()
+        before = now
+        if same { break }
+    }
+    let out = screen_pixels(before)
+    before.free()
+    out
+}
+// Per la rotellina il cursore sta dentro il contenuto; altrimenti sulla barra di scorrimento, dove non passa sopra i collegamenti
+const AT_LEFT: i32 = 0
+const AT_CENTER: i32 = 1
+const AT_BAR: i32 = 2
+fn place_cursor(r: Rect, at: i32) needs { Win } {
+    let _ = Win.set_cursor_pos(if at == AT_LEFT { r.x + 8 } else if at == AT_CENTER { r.x + r.w / 2 } else { r.right() - 8 }, r.y + r.h / 2)
+}
+/// Scorre fino a `target` e aspetta di esserci: i browser aggiornano la posizione in ritardo e alcune pagine hanno un'animazione.
+fn scroll_and_settle(a: ScrollArea, from: f64, target: f64) needs { Win, Com } {
+    if !a.scroll_to(target) { return }
+    let start = now_ms()
+    let last = from
+    let changed = start
+    while now_ms() - start < 4000.0 {
+        if !pause(POLL) { return }
+        let now = a.read() ?? return
+        if std.f64.abs(now.top - last) >= 1.0 {
+            last = now.top
+            changed = now_ms()
+        }
+        let moved = std.f64.abs(last - from) >= 1.0
+        if moved && std.f64.abs(last - target) < 2.0 { return }
+        if now_ms() - changed > (if moved { 300.0 } else { 800.0 }) { return }
+    }
+}
+/// Lo stato del ciclo che serve all'aggiunta di un fotogramma.
+struct Scroller { s: Stitcher, r: Rect, area: ScrollArea, drive: bool = false, pos: Option<ScrollPos> = .None, expected: i32 = 0, scale: f64 = 1.0 }
+/// Aspetta il fotogramma e lo cuce; -1 se l'utente ha fermato.
+fn Scroller.add(mut c: Scroller) -> i32 needs { Win, Com } {
+    let px = stable_frame(c.r)
+    if px.is_empty() { return -1 }
+    let now = c.area.read()
+    let declared: f64 = 0.0
+    if now is .Some(n) && c.pos is .Some(p) { declared = n.top - p.top }
+    let moved = declared >= 1.0
+    // Fermo secondo il programma: quello che cambia è un video o un'animazione, non lo scorrimento
+    let out = if c.drive && !moved { S_NO_CHANGE } else { c.s.add(move px, if moved { std.f64.round_ties_even(declared * c.scale).to_i32() } else { c.expected }, moved) }
+    if now.is_some() && (out != S_NO_CHANGE || c.drive) { c.pos = now }
+    if out == S_APPENDED && moved && c.s.by_pixels {
+        let k = c.s.last_shift.to_f64() / declared
+        // Pixel veri per pixel dichiarato: corregge bordi e barre contati nell'altezza dell'area
+        if std.f64.abs(k - 1.0) < 0.05 { c.scale = k }
+    }
+    out
+}
+/// J_SCROLL: `zone`, `area` (element 0 se non si conosce), `project` = tutto il contenuto, `n` altezza massima, `m` striscia
+/// della barra. Torna l'immagine, `n` motivo dell'arresto, `other` la finestra sotto il centro.
+pub fn run_scroll(mut j: Job) needs { Win, Gp, Com, Disk } {
+    let from = now_ms()
+    let mouse = cursor_position()
+    let r = j.zone
+    let a = j.area
+    let known = a.element != 0
+    if known { let _ = Win.set_foreground(a.window) }
+    // Il cursore va al suo posto prima del primo fotogramma: un'evidenziazione al passaggio del mouse compare già lì
+    place_cursor(r, if known { AT_BAR } else { AT_LEFT })
+    Win.sleep(150)
+    let pos = a.read()
+    let restore: f64 = -1.0
+    let drive = pos.is_some()
+    if j.project && pos is .Some(p) {
+        restore = p.top
+        if p.top >= 1.0 { scroll_and_settle(a, p.top, 0.0) }
+    }
+    let first = stable_frame(r)
+    let steps: i32 = 0
+    let reason = STOP_USER
+    let image = Pixels {}
+    if first.is_empty() {
+        let d = grab_screen(r)
+        image = Pixels { px: screen_pixels(d), w: r.w, h: r.h }
+        d.free()
+    } else {
+        let c = Scroller { s: Stitcher.new(move first, r.w, r.h, j.n, j.m), r, area: a, drive, pos: a.read() }
+        let _ = Win.post_message(j.hwnd, WM_HEIGHT, c.s.height().to_u64(), 0)
+        reason = c.run(j.hwnd, known, mut steps)
+        image = c.s.compose()
+        drive = c.drive
+    }
+    j.img = Bmp.from_pixels(image.w, image.h, image.px)
+    j.n = reason
+    j.w = image.w
+    j.h = image.h
+    j.other = (if known { a.window } else { Win.get_ancestor(Win.window_from_point(packed_point(Point { x: r.x + r.w / 2, y: r.y + r.h / 2 })), 2) }).to_i64()
+    log_info("Scorrimento ${image.h} px in $steps passi, ${(now_ms() - from).to_i64()} ms, ${if drive { "UI Automation" } else { "rotellina" }}, arresto $reason")
+    let _ = Win.set_cursor_pos(mouse.x, mouse.y)
+    if restore >= 0.0 { let _ = a.scroll_to(restore) }
+    com_release(a.element)
+}
+fn Scroller.run(mut c: Scroller, hwnd: u64, known: bool, mut steps: i32) -> i32 needs { Win, Com } {
+    let notches: i32 = 1
+    let stalled: i32 = 0
+    while true {
+        if user_stopped() { return STOP_USER }
+        let wheel = true
+        if c.drive && c.pos is .Some(p) {
+            wheel = false
+            place_cursor(c.r, AT_BAR)
+            if p.top < p.max - 1.0 {
+                let to = p.top + c.s.central().to_f64() * STEP_RATIO
+                scroll_and_settle(c.area, p.top, if to > p.max { p.max } else { to })
+            }
+        }
+        if wheel {
+            place_cursor(c.r, if known { AT_CENTER } else { AT_LEFT })
+            for _ in 0..notches { Win.mouse_event(0x800, 0, 0, -120, 0) }
+        }
+        let step = c.add()
+        if step == S_NO_CHANGE {
+            // Fine del contenuto o caricamento lento: si aspetta e si riprova una volta
+            if !pause(800) { return STOP_USER }
+            let known_end: f64 = 0.0
+            if c.pos is .Some(p) { known_end = p.max }
+            step = c.add()
+            if step == S_NO_CHANGE {
+                if c.drive && c.pos is .Some(p) && p.top < p.max - 2.0 {
+                    // La pagina si è appena allungata: si prosegue. Se il programma ignora la richiesta fin dall'inizio, rotellina
+                    if p.max > known_end + 2.0 { continue }
+                    if steps == 0 {
+                        c.drive = false
+                        continue
+                    }
+                    // Una pagina pesante dichiara la nuova posizione con molto ritardo: la richiesta si può ripetere
+                    stalled += 1
+                    if stalled <= 4 { continue }
+                }
+                return if steps == 0 { STOP_NO_SCROLL } else { STOP_END }
+            }
+        }
+        if step < 0 { return STOP_USER }
+        if step == S_NO_MATCH { return STOP_NO_MATCH }
+        steps += 1
+        stalled = 0
+        let _ = Win.post_message(hwnd, WM_HEIGHT, c.s.height().to_u64(), 0)
+        if step == S_LIMIT { return STOP_LIMIT }
+        let per = c.s.last_shift / notches
+        notches = next_notches(c.s.last_shift, notches, c.s.central())
+        c.expected = per * notches
+    }
+    STOP_END
+}
+
+// ---- dall'app ----------------------------------------------------------------------------------------------------------------
+
+/// Sotto l'area, altrimenti sopra, altrimenti nell'angolo in basso a destra dell'area, lontano dal cursore.
+pub fn place_progress(w: i32, h: i32, r: Rect, work: Rect) -> Point {
+    let x = iclamp(r.right() - w, work.x, imax(work.x, work.right() - w))
+    if r.bottom() + 8 + h <= work.bottom() { return Point { x, y: r.bottom() + 8 } }
+    if r.y - 8 - h >= work.y { return Point { x, y: r.y - 8 - h } }
+    Point { x: r.right() - w - 8, y: r.bottom() - h - 8 }
+}
+/// Avvia la cattura a scorrimento dell'area scelta; la finestrella con l'altezza è esclusa dalla cattura dello schermo.
+pub fn App.start_scroll(mut a: App, r: Rect, area: ScrollArea, whole: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let center = Point { x: r.x + r.w / 2, y: r.y + r.h / 2 }
+    let probe = make_window("SnapBlood", 0x80000000, 0x08000088, rect(center.x, center.y, 1, 1), 0, a.id)
+    let dpi = Win.dpi_for_window(probe).to_i32()
+    a.progress = probe
+    a.progress_height = 0
+    let b = Bmp.new(1, 1)
+    let g = Gfx.of(b)
+    let f = Font.new("Segoe UI", 11.0 * dpi.to_f32() / 72.0, false, false)
+    let m = g.measure(tf("scroll.progress", ["999999"]), f, 0.0)
+    f.free()
+    g.free()
+    b.free()
+    let w = iround(m.x) + 32
+    let h = iround(m.y) + 20
+    let at = place_progress(w, h, r, work_area_at(center))
+    if Win.set_affinity(probe, 0x11) == 0 {
+        log_warn("Finestra di avanzamento non esclusa dalla cattura: la sposto fuori dall'area")
+        if rect(at.x, at.y, w, h).cross(r).empty() == false {
+            for s in screens() { if s.cross(r).empty() { at = Point { x: s.right() - w - 8, y: s.bottom() - h - 48 } } }
+        }
+    }
+    style_window(probe, a.pal, true)
+    let _ = Win.set_window_pos(probe, -1, at.x, at.y, w, h, 0x50)
+    let j = Job { kind: J_SCROLL, hwnd: a.main, zone: r, area, project: whole, n: a.cfg.s.scroll_max_height, m: iround(24.0 * dpi.to_f32() / 96.0) }
+    if !start_job(move j) { a.end_scroll() }
+}
+fn App.end_scroll(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    a.capturing = false
+    if a.progress == 0 { return }
+    let _ = Win.set_window_ptr(a.progress, -21, 0)
+    let _ = Win.destroy_window(a.progress)
+    a.progress = 0
+}
+pub fn App.scroll_height(mut a: App, h: i32) needs { Win } {
+    a.progress_height = h
+    if a.progress != 0 { redraw(a.progress) }
+}
+pub fn App.progress_msg(mut a: App, m: u32) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    if m == 0x14 { return .Some(1) }
+    // Non prende mai il fuoco, nemmeno con un clic
+    if m == 0x21 { return .Some(3) }
+    if m != 0x0F { return .None }
+    let p = PAINT {}
+    let dc = Win.begin_paint(a.progress, mut p)
+    let r = RECT {}
+    let _ = Win.get_client_rect(a.progress, mut r)
+    let d = Dib.new(r.r, r.b)
+    let g = Gfx.dc(d.dc)
+    g.clear(a.pal.background)
+    g.hint(HINT_CLEARTYPE)
+    let f = Font.new("Segoe UI", 11.0 * Win.dpi_for_window(a.progress).to_f32() / 72.0, false, false)
+    let fmt = text_format(1, 1)
+    g.text(tf("scroll.progress", ["${a.progress_height}"]), f, a.pal.text, r.rect().f(), fmt)
+    free_format(fmt)
+    f.free()
+    g.free()
+    let _ = Win.bitblt(dc, 0, 0, r.r, r.b, d.dc, 0, 0, 0x00CC0020)
+    d.free()
+    let _ = Win.end_paint(a.progress, p)
+    .Some(0)
+}
+pub fn App.scroll_done(mut a: App, move j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    a.end_scroll()
+    let message = match j.n {
+        STOP_LIMIT => tf("scroll.limit", ["${j.h}"])
+        STOP_NO_MATCH => tf("scroll.noMatch", ["${j.h}"])
+        STOP_NO_SCROLL => t("scroll.noScroll")
+        _ => ""
+    }
+    if !message.is_empty() { a.balloon("SnapBlood", message, false) }
+    let (title, process) = describe_window(j.other.to_u64())
+    a.shutter()
+    log_info("Cattura Scroll ${j.w}x${j.h} da '$title'")
+    a.ocr = false
+    a.deliver(j.img, clean_title(title, a.cfg.s.title_cleanup_patterns), process)
+}
+
+test "scroll steps and areas" {
+    assert notches_for(100, 900) == 6 && notches_for(100, 120) == 1 && notches_for(0, 900) == 1 && notches_for(-40, 900) == 1
+    assert next_notches(100, 1, 900) == 2 && next_notches(600, 6, 900) == 6 && next_notches(1, 6, 900) == 1 && next_notches(0, 4, 900) == 1 && next_notches(500, 1, 900) == 1
+    assert scroll_pixels(50.0, 10.0, 1000) == .Some(ScrollPos { top: 4500.0, max: 9000.0 }) && scroll_pixels(-1.0, 10.0, 1000) == .Some(ScrollPos { top: 0.0, max: 9000.0 })
+    assert scroll_pixels(0.0, 0.0, 1000).is_none()
+    let win = rect(0, 0, 800, 600)
+    let full = rect(0, 0, 1920, 1080)
+    let work = rect(0, 0, 1920, 1040)
+    assert visible_area(1, win, rect(10, 10, 200, 36), 5.0, full, work).is_none() && visible_area(1, win, rect(900, 10, 300, 300), 5.0, full, work).is_none()
+    assert visible_area(1, win, rect(10, 10, 300, 300), 100.0, full, work).is_none()
+    let c = visible_area(1, win, rect(10, 100, 300, 1000), 20.0, full, work) ?? ScrollArea {}
+    assert c.r == rect(10, 100, 300, 500) && c.content == 5000
+    let wins = [WindowInfo { h: 1, r: rect(0, 0, 400, 400), title: "" }, WindowInfo { h: 2, r: rect(0, 0, 800, 800), title: "" }]
+    assert !mostly_visible(wins, 2, rect(0, 0, 200, 200)) && mostly_visible(wins, 2, rect(0, 0, 800, 800))
+    assert place_progress(200, 40, rect(100, 100, 500, 500), work) == (Point { x: 400, y: 608 }) && place_progress(200, 40, rect(0, 0, 1920, 1040), work) == (Point { x: 1712, y: 992 })
+}

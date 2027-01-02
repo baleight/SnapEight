@@ -16,7 +16,7 @@
   ·
   <a href="#sicurezza-e-privacy">Privacy</a>
   ·
-  <a href="#perché-c-e-non-rust-o-blood">Perché C#</a>
+  <a href="#c-rust-e-blood">C# e Blood</a>
   ·
   <a href="#english">English</a>
 </p>
@@ -108,9 +108,18 @@ SnapEight.exe --region | --window | --activewindow | --fullscreen | --monitor N|
 SnapEight.exe --file immagine.png | --clipboard | --history | --settings | --exit
 ```
 
-## Perché C# e non Rust o Blood
+## C#, Rust e Blood
 
-SnapEight è scritto in C# con WinForms. Prima di confermare la scelta ho provato due alternative e le ho misurate.
+SnapEight è scritto in C# con WinForms. Ho provato due alternative e le ho misurate: Rust non cambia abbastanza le cose, Blood sì.
+Per questo ora ci sono **due versioni**:
+
+| | Stato | Codice | Scarica |
+|---|---|---|---|
+| **SnapEight** (C#) | Stabile, consigliata | [`src/`](src) | [ultima versione](https://github.com/baleight/SnapEight/releases/latest) |
+| **SnapBlood** (Blood) | Anteprima, in prova | [`blood/`](blood/README.md) | [anteprima 0.1.15](https://github.com/baleight/SnapEight/releases/tag/blood-v0.1.15) |
+
+**Tra qualche mese SnapEight passerà a Blood**, dopo le prove su vari PC. Fino ad allora la versione in C# resta quella consigliata.
+Se vuoi aiutare, prova l'anteprima e racconta in [Issues](https://github.com/baleight/SnapEight/issues) come va sul tuo PC.
 
 ### Rust: la stessa velocità
 
@@ -126,9 +135,9 @@ Windows (`BitBlt`) in qualunque linguaggio.
 
 Mediana di 14 comparse consecutive, dal comando alla fine del primo disegno. Il codice della prova è in [`spikes/overlay-rs`](spikes/overlay-rs).
 
-### Blood: più leggero, ma non basta per cambiare
+### Blood: molto più leggero
 
-Con [Blood](https://github.com/anomalyco/blood) 0.0.30 la prova è stata più ampia: un clone quasi completo di SnapEight, confrontato con l'originale sullo stesso PC.
+Con [Blood](https://github.com/anomalyco/blood) 0.0.30 la prova è stata più ampia: un clone quasi completo di SnapEight ([`blood/`](blood/README.md)), confrontato con l'originale sullo stesso PC.
 
 | | C# (SnapEight) | Blood (clone) |
 |---|---:|---:|
@@ -142,11 +151,9 @@ Con [Blood](https://github.com/anomalyco/blood) 0.0.30 la prova è stata più am
 Mediane di 3 giri alternati (9 comparse per l'overlay). I tempi comprendono l'avvio del comando: per questo non si confrontano con quelli
 della prova in Rust. Con il programma già attivo, l'overlay compare in circa 50–60 ms in entrambe le versioni.
 
-Blood vince su peso, memoria e avvio. Oggi però è in "early pre-alpha": cambia senza garantire la compatibilità e il supporto a Windows è sperimentale.
-
-**SnapEight resterà in C# anche quando uscirà Blood 1.0.** Una versione stabile toglierebbe quei limiti, ma non il costo di ripartire da capo:
-C# con WinForms dà già pronti controlli, finestre di dialogo, accessibilità e accesso all'OCR di Windows, e il codice di oggi ha alle spalle
-test, installer e aggiornamenti firmati. Preferisco dedicare il tempo a migliorare SnapEight.
+Blood vince su peso, memoria e avvio, e a parità di oggetti le due versioni disegnano immagini identiche pixel per pixel.
+Oggi però il linguaggio è in "early pre-alpha": cambia senza garantire la compatibilità e il supporto a Windows è sperimentale.
+Per questo il passaggio avverrà solo dopo le prove.
 
 ## Compilare
 
@@ -181,10 +188,10 @@ I modelli del riconoscimento migliorato sono [PP-OCRv5 di PaddleOCR](https://git
 - Offline OCR with the Windows built-in engine: select recognized words right on the image and copy them.
 - Captures live in `Pictures\SnapEight`; those older than 30 days (or the period you choose, or never) go to the Recycle Bin.
 - Light and dark theme, Italian and English UI.
-- **Why C# and not Rust or Blood:** I measured both on the same PC. A Rust rewrite of the selection overlay took 54 ms against 61 ms in C#, with
-  two thirds of the time spent in the same Windows screen copy. A near-complete clone in [Blood](https://github.com/anomalyco/blood) 0.0.30 is much
-  lighter (1.7 MB against 181 MB, 8 MB of idle private memory against 31 MB) and starts faster, but Blood is still early pre-alpha.
-  **SnapEight will stay in C# even after Blood 1.0 is released.** Chart and table are in the Italian section above.
+- **C#, Rust and Blood:** a Rust rewrite of the selection overlay took 54 ms against 61 ms in C#, too little to notice. A near-complete clone in
+  [Blood](https://github.com/anomalyco/blood) is much lighter (1.7 MB against 181 MB, 8 MB of idle private memory against 31 MB) and starts faster.
+  Both versions are available: the C# one is stable and recommended, the Blood one is a [preview](https://github.com/baleight/SnapEight/releases/tag/blood-v0.1.15) ([source](blood/README.md)).
+  **SnapEight will move to Blood in a few months**, after testing on a range of PCs.
 - **Privacy and security:** no accounts or telemetry; the network is used only for updates and, if you enable it, to download the
   enhanced OCR models. Updates are checked once a day and installed only if the ECDSA signature matches the
   public key built into the app.

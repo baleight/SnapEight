@@ -1,0 +1,304 @@
+/// Modello del nome file: {yyyy} {MM} {dd} {HH} {mm} {ss} {title} {process} {num:000} {user} {machine} {w} {h};
+/// e pulizia dei titoli delle finestre.
+namespace snap
+
+pub struct NameContext { time: SystemTime = SystemTime {}, title: str = "", process: str = "", w: i32 = 0, h: i32 = 0, counter: i32 = 1, user: str = "", machine: str = "" }
+
+pub fn uses_counter(template: str) -> bool { lower(template).contains("{num") }
+
+/// Il percorso relativo senza estensione; un "\" nel modello crea una sottocartella.
+pub fn expand_name(template0: str, c: NameContext) -> str {
+    let template = if template0.trim().is_empty() { "{yyyy}-{MM}-{dd}_{HH}{mm}{ss}" } else { template0.clone() }
+    let out = ""
+    let part = ""
+    for ch in "$template\\".chars() {
+        if ch != '\\' && ch != '/' {
+            part = "$part${char_text(ch)}"
+            continue
+        }
+        let s = sanitize(expand_part(part, c))
+        // "." e ".." porterebbero il file fuori dalla cartella delle catture
+        if !trim_chars(s, " .").is_empty() { out = if out.is_empty() { s } else { "$out\\$s" } }
+        part = ""
+    }
+    if out.is_empty() { expand_part("{yyyy}-{MM}-{dd}_{HH}{mm}{ss}", c) } else { out }
+}
+pub fn char_text(c: std.text.Char) -> str {
+    let b = std.bytes.Bytes.new()
+    let u: u32 = c
+    push_utf8(mut b, u)
+    b.to_str() ?? ""
+}
+fn is_word(b: u8) -> bool { is_ascii_letter(b) || b == 95 || (b >= 48 && b <= 57) }
+fn expand_part(s: str, c: NameContext) -> str {
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != 123 {
+            i += 1
+            continue
+        }
+        let j = i + 1
+        while j < s.len() && is_word(s.byte(j)) { j += 1 }
+        let name = s[i + 1..j].clone()
+        let format = ""
+        if j < s.len() && s.byte(j) == 58 {
+            let k = j + 1
+            while k < s.len() && s.byte(k) != 125 { k += 1 }
+            format = s[j + 1..k].clone()
+            j = k
+        }
+        if name.is_empty() || j >= s.len() || s.byte(j) != 125 {
+            i += 1
+            continue
+        }
+        out = "$out${s[from..i]}"
+        out = match name_value(name, format, c) { .Some(v) => "$out${sanitize(v)}", .None => "$out${sanitize(s[i..j + 1].clone())}" }
+        i = j + 1
+        from = i
+    }
+    "$out${s[from..s.len()]}"
+}
+fn name_value(name: str, format: str, c: NameContext) -> Option<str> {
+    let t = c.time
+    match name {
+        "yyyy" => .Some(pad(t.year.to_u64(), 4)), "yy" => .Some(pad(t.year.to_u64() % 100, 2)),
+        "MM" => .Some(pad(t.month.to_u64(), 2)), "dd" => .Some(pad(t.day.to_u64(), 2)), "HH" => .Some(pad(t.hour.to_u64(), 2)),
+        "mm" => .Some(pad(t.minute.to_u64(), 2)), "ss" => .Some(pad(t.second.to_u64(), 2)),
+        "title" => .Some(c.title.clone()), "process" => .Some(c.process.clone()),
+        "num" => .Some(pad(imax(0, c.counter).to_u64(), if only_zeros(format) { format.len() } else { 1 })),
+        "user" => .Some(c.user.clone()), "machine" => .Some(c.machine.clone()),
+        "w" => .Some("${c.w}"), "h" => .Some("${c.h}"),
+        _ => .None,
+    }
+}
+fn only_zeros(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) != 48 { return false } }
+    !s.is_empty()
+}
+pub fn trim_chars(s: str, set: str) -> str {
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && set_has(set, s.byte(a)) { a += 1 }
+    while b > a && set_has(set, s.byte(b - 1)) { b -= 1 }
+    s[a..b].clone()
+}
+fn set_has(set: str, b: u8) -> bool {
+    for i in 0..set.len() { if set.byte(i) == b { return true } }
+    false
+}
+/// I caratteri non ammessi diventano "_"; al massimo 80 caratteri, senza spazi, punti o "_" ai bordi.
+pub fn sanitize(text: str) -> str {
+    let clean = ""
+    for ch in text.chars() {
+        let u: u32 = ch
+        let bad = u < 32 || (u >= 127 && u < 160) || "\\/:*?\"<>|".contains(char_text(ch))
+        clean = if bad { "${clean}_" } else { "$clean${char_text(ch)}" }
+    }
+    clean = trim_chars(clean, " ._")
+    let n: u64 = 0
+    let cut = ""
+    for ch in clean.chars() {
+        if n == 80 { return trim_chars(cut, " ._") }
+        cut = "$cut${char_text(ch)}"
+        n += 1
+    }
+    clean
+}
+/// Se il file esiste già: "nome (2).png", "nome (3).png"…
+pub fn next_free_path(path: str) -> str needs { Disk } {
+    if !file_exists(path) { return path.clone() }
+    let folder = parent_of(path)
+    let stem = file_stem(path)
+    let name = file_name(path)
+    let ext = name[stem.len()..name.len()].clone()
+    let i: i32 = 2
+    while true {
+        let p = join_path(folder, "$stem ($i)$ext")
+        if !file_exists(p) { return p }
+        i += 1
+    }
+    path.clone()
+}
+/// Il percorso dentro la cartella delle catture; se il nome portasse fuori si usa solo il nome del file, ripulito.
+pub fn inside_folder(folder: str, relative: str) -> str needs { Win, Disk } {
+    let root = trim_slash(full_path(folder))
+    let full = full_path(join_path(root, relative))
+    let start = if root.ends_with("\\") { root.clone() } else { "$root\\" }
+    if lower(full).starts_with(lower(start)) { return full }
+    log_warn("Nome di file fuori dalla cartella delle catture: $relative")
+    let name = sanitize(file_name(relative))
+    join_path(root, if name.is_empty() { "capture${extension(relative)}" } else { name })
+}
+
+// ---- titoli ---------------------------------------------------------------------------------
+
+/// Un riconoscitore piccolo per i modelli dei titoli: caratteri, classi [...], ".", \ (con \d \s \w), ? * + e ^ $.
+/// Un modello con altro (parentesi, |) o sbagliato si ignora, come quelli non validi in SnapEight.
+struct Atom { chars: Vec<(u32, u32)> = [], not: bool = false, any: bool = false, start: bool = false, end: bool = false, lo: u64 = 1, hi: u64 = 1 }
+fn fold(u: u32) -> u32 { if u >= 65 && u <= 90 { u + 32 } else { u } }
+fn class_of(u: u32) -> Vec<(u32, u32)> {
+    match u {
+        100 => [(48, 57)], 115 => [(9, 13), (32, 32), (160, 160)], 119 => [(48, 57), (95, 95), (97, 122), (65, 90), (192, 591)],
+        _ => [(u, u)],
+    }
+}
+fn parse_pattern(p: str) -> Option<Vec<Atom>> {
+    let s: Vec<u32> = []
+    for c in p.chars() {
+        let u: u32 = c
+        s.push(u)
+    }
+    let out: Vec<Atom> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let a = Atom {}
+        let u = s[i]
+        i += 1
+        match u {
+            94 => { a.start = true }
+            36 => { a.end = true }
+            46 => { a.any = true }
+            40 | 41 | 124 | 42 | 43 | 63 | 123 | 125 => { return .None }
+            92 => {
+                if i >= s.len() { return .None }
+                a.chars = class_of(s[i])
+                i += 1
+            }
+            91 => {
+                if i < s.len() && s[i] == 94 {
+                    a.not = true
+                    i += 1
+                }
+                let first = true
+                while i < s.len() && (s[i] != 93 || first) {
+                    first = false
+                    let lo = s[i]
+                    if lo == 92 && i + 1 < s.len() {
+                        for r in class_of(s[i + 1]) { a.chars.push(r) }
+                        i += 2
+                        continue
+                    }
+                    if i + 2 < s.len() && s[i + 1] == 45 && s[i + 2] != 93 {
+                        if s[i + 2] < lo { return .None }
+                        a.chars.push((lo, s[i + 2]))
+                        i += 3
+                    } else {
+                        a.chars.push((lo, lo))
+                        i += 1
+                    }
+                }
+                if i >= s.len() { return .None }
+                i += 1
+            }
+            _ => { a.chars = [(u, u)] }
+        }
+        if i < s.len() && !a.start && !a.end {
+            match s[i] {
+                63 => {
+                    a.lo = 0
+                    i += 1
+                }
+                42 => {
+                    a.lo = 0
+                    a.hi = 1000000
+                    i += 1
+                }
+                43 => {
+                    a.hi = 1000000
+                    i += 1
+                }
+                _ => {}
+            }
+        }
+        out.push(move a)
+    }
+    .Some(move out)
+}
+fn atom_has(a: Atom, u: u32) -> bool {
+    if a.any { return u != 10 }
+    let hit = false
+    for r in a.chars { if (u >= r.0 && u <= r.1) || (fold(u) >= fold(r.0) && fold(u) <= fold(r.1)) { hit = true } }
+    hit != a.not
+}
+/// Dove finisce la corrispondenza che comincia in `i`, se c'è. `fuel` ferma i modelli troppo lenti.
+fn match_at(p: [Atom], k: u64, s: [u32], i: u64, mut fuel: i32) -> Option<u64> {
+    fuel -= 1
+    if fuel < 0 { return .None }
+    if k == p.len { return .Some(i) }
+    if p[k].start { return if i == 0 { match_at(p, k + 1, s, i, mut fuel) } else { .None } }
+    if p[k].end { return if i == s.len { match_at(p, k + 1, s, i, mut fuel) } else { .None } }
+    let n: u64 = 0
+    while n < p[k].hi && i + n < s.len && atom_has(p[k], s[i + n]) { n += 1 }
+    while n >= p[k].lo {
+        if match_at(p, k + 1, s, i + n, mut fuel) is .Some(e) { return .Some(e) }
+        if n == 0 { break }
+        n -= 1
+    }
+    .None
+}
+/// Toglie dal titolo le parti inutili nel nome del file, per esempio " - Google Chrome".
+pub fn clean_title(title0: str, patterns: [str]) -> str {
+    let title = title0.clone()
+    for p in patterns {
+        let .Some(atoms) = parse_pattern(p) else { continue }
+        let s: Vec<u32> = []
+        for c in title.chars() {
+            let u: u32 = c
+            s.push(u)
+        }
+        let fuel: i32 = 200000
+        let out = std.bytes.Bytes.new()
+        let i: u64 = 0
+        while i <= s.len() {
+            if match_at(atoms, 0, s, i, mut fuel) is .Some(e) {
+                if e > i {
+                    i = e
+                    continue
+                }
+            }
+            if i < s.len() { push_utf8(mut out, s[i]) }
+            i += 1
+        }
+        if fuel >= 0 { title = out.to_str() ?? title.clone() }
+    }
+    title.trim().clone()
+}
+
+fn test_context() -> NameContext {
+    NameContext { time: SystemTime { year: 2026, month: 3, day: 7, hour: 9, minute: 5, second: 2 }, title: "Fattura: marzo/aprile?", process: "chrome", w: 800, h: 600, counter: 7 }
+}
+test "file name template" {
+    let c = test_context()
+    assert expand_name("{yyyy}-{MM}-{dd}_{HH}{mm}{ss}_{title}_{w}x{h}", c) == "2026-03-07_090502_Fattura_ marzo_aprile_800x600"
+    assert expand_name("shot_{num:000}_{boh}", c) == "shot_007_{boh}"
+    assert expand_name("{num}", c) == "7" && expand_name("{yyyy}-{MM}\\{process}", c) == "2026-03\\chrome"
+    assert expand_name("..\\..\\{process}", c) == "chrome" && expand_name("", c) == "2026-03-07_090502"
+    c.title = ""
+    assert expand_name("{yyyy}-{MM}-{dd}_{title}", c) == "2026-03-07"
+    let long = ""
+    for _ in 0..200 { long = "${long}a" }
+    assert sanitize(long).len() == 80
+}
+test "free names and folder limits" {
+    provide { Win, Disk } {
+        let dir = join_path(temp_folder(), "snapblood-test-names")
+        assert make_dirs(dir)
+        let p = join_path(dir, "a.png")
+        assert next_free_path(p) == p
+        assert write_file(p, [1]) && write_file(join_path(dir, "a (2).png"), [1])
+        assert next_free_path(p) == join_path(dir, "a (3).png")
+        assert inside_folder(dir, "x\\y.png") == join_path(dir, "x\\y.png")
+        assert parent_of(inside_folder(dir, "..\\fuori.png")) == full_path(dir)
+        let _ = delete_file(p)
+        let _ = delete_file(join_path(dir, "a (2).png"))
+        let _ = Disk.remove_dir(wide(dir))
+    }
+}
+test "titles lose browser names" {
+    assert clean_title("Posta in arrivo - Google Chrome", [" [-–—] Google Chrome$", "(["]) == "Posta in arrivo"
+    assert clean_title("Notizie — Mozilla Firefox", [" [-–—] Mozilla Firefox$"]) == "Notizie"
+    assert clean_title("A - Microsoft\u{200B} Edge", [" [-–—] Microsoft\u{200B}? ?Edge$"]) == "A"
+    assert clean_title("a12b3", ["\\d+"]) == "ab"
+}

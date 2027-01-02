@@ -1,0 +1,67 @@
+/// Il poco di WinRT che serve (Windows.Media.Ocr, StartupTask): classi, stringhe e attese, chiamate dalla vtable.
+/// Le DLL si caricano solo al primo uso.
+namespace snap
+
+@derive(Copy) pub struct WinRt { init: u64 = 0, done: u64 = 0, factory: u64 = 0, create: u64 = 0, raw: u64 = 0, free: u64 = 0 }
+pub fn WinRt.load() -> WinRt needs { Win } {
+    let d = "combase.dll"
+    WinRt {
+        init: system_proc(d, c"RoInitialize"), done: system_proc(d, c"RoUninitialize"), factory: system_proc(d, c"RoGetActivationFactory"),
+        create: system_proc(d, c"WindowsCreateString"), raw: system_proc(d, c"WindowsGetStringRawBuffer"), free: system_proc(d, c"WindowsDeleteString"),
+    }
+}
+pub fn WinRt.ok(r: WinRt) -> bool { r.init != 0 && r.done != 0 && r.factory != 0 && r.create != 0 && r.raw != 0 && r.free != 0 }
+pub fn WinRt.hstring(r: WinRt, s: str) -> u64 needs { Com } {
+    let w = wide(s)
+    let h = 0u64
+    let _ = Com.hs_create(r.create, w, (w.len() - 1).to_u32(), mut h)
+    h
+}
+/// Il testo di una HSTRING, che viene liberata.
+pub fn WinRt.take_text(r: WinRt, h: u64) -> str needs { Win, Com } {
+    if h == 0 { return "" }
+    let n: u32 = 0
+    let p = Com.hs_raw(r.raw, h, mut n)
+    let b: Vec<u16> = Vec.filled(n.to_u64(), 0)
+    if n > 0 { let _ = Win.peek16(mut b, p, n.to_u64() * 2) }
+    let _ = Com.hs_free(r.free, h)
+    from_utf16(b)
+}
+/// La fabbrica (o i metodi statici) di una classe, o 0.
+pub fn WinRt.class(r: WinRt, name: str, iid: Guid) -> u64 needs { Com } {
+    let h = r.hstring(name)
+    let out = 0u64
+    let hr = Com.rt_factory(r.factory, h, iid, mut out)
+    let _ = Com.hs_free(r.free, h)
+    if hr < 0 { 0 } else { out }
+}
+/// Una proprietà che restituisce un oggetto o una stringa.
+pub fn prop(obj: u64, n: u64) -> u64 needs { Win, Com } {
+    let out = 0u64
+    if obj == 0 || Com.call_out(method(obj, n), obj, mut out) < 0 { return 0 }
+    out
+}
+pub fn prop_u32(obj: u64, n: u64) -> u32 needs { Win, Com } {
+    let out: u32 = 0
+    if obj == 0 || Com.get32(method(obj, n), obj, mut out) < 0 { return 0 }
+    out
+}
+/// Un elemento di un IVectorView.
+pub fn item_at(list: u64, i: u32) -> u64 needs { Win, Com } {
+    let out = 0u64
+    if Com.get_at(method(list, 6), list, i, mut out) < 0 { 0 } else { out }
+}
+/// Aspetta la fine di un'operazione asincrona e ne restituisce il risultato (0 se fallisce).
+pub fn await_rt(op: u64, limit_ms: f64) -> u64 needs { Win, Com } {
+    if op == 0 { return 0 }
+    let info = 0u64
+    if Com.query(method(op, 0), op, guid(0x36, 0, 0xC0, 0x46000000), mut info) < 0 { return 0 }
+    let from = now_ms()
+    let status = prop_u32(info, 7)
+    while status == 0 && now_ms() - from < limit_ms {
+        Win.sleep(1)
+        status = prop_u32(info, 7)
+    }
+    com_release(info)
+    if status == 1 { prop(op, 8) } else { 0 }
+}

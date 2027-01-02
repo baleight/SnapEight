@@ -1,0 +1,172 @@
+/// Cattura dello schermo e ricerca delle finestre, in pixel fisici.
+namespace snap
+
+/// Il puntatore del mouse al momento della cattura e dove sta il suo angolo in alto a sinistra.
+@derive(Copy) pub struct CursorShot { img: Bmp = Bmp {}, x: i32 = 0, y: i32 = 0 }
+/// Il risultato di una cattura. Chi la riceve non tiene l'immagine: se serve, la copia.
+pub struct Shot { img: Bmp = Bmp {}, title: str = "", process: str = "", time: SystemTime = SystemTime {}, path: str = "" }
+
+pub fn grab_screen(v: Rect) -> Dib needs { Win } {
+    let d = Dib.new(v.w, v.h)
+    let dc = Win.get_dc(0)
+    let _ = Win.bitblt(d.dc, 0, 0, v.w, v.h, dc, v.x, v.y, 0x00CC0020)
+    let _ = Win.release_dc(0, dc)
+    d
+}
+/// Una bitmap GDI+ sopra i pixel del DIB (non li copia): valida finché c'è il DIB.
+pub fn Dib.view_bmp(d: Dib) -> Bmp needs { Gp } {
+    let b = Bmp {}
+    let _ = Gp.bmp(d.w, d.h, d.w * 4, FMT_RGB32, d.bits, mut b.h)
+    b
+}
+fn unmix(v: u32, al: i32) -> u32 { imin(255, v.to_i32() * 255 / al).to_u32() }
+pub fn grab_cursor() -> CursorShot needs { Win, Gp } {
+    let info = CursorInfo {}
+    if Win.cursor_info(mut info) == 0 || info.flags & 1 == 0 || info.cursor == 0 { return CursorShot {} }
+    let icon = Win.copy_icon(info.cursor)
+    let ii = IconInfo {}
+    if icon == 0 || Win.icon_info(icon, mut ii) == 0 { return CursorShot {} }
+    let src = Bmp {}
+    // L'icona si legge su fondo nero e su fondo bianco: dalla differenza viene la trasparenza
+    let size = 128
+    let a = Dib.new(size, size)
+    let b = Dib.new(size, size)
+    let white = Win.create_brush(0xFFFFFF)
+    let _ = Win.draw_icon(a.dc, 0, 0, icon, 0, 0, 0, 0, 3)
+    let g = Gfx.dc(b.dc)
+    g.clear(WHITE)
+    g.free()
+    let _ = Win.draw_icon(b.dc, 0, 0, icon, 0, 0, 0, 0, 3)
+    let _ = Win.gdi_flush()
+    let n = (size * size).to_u64()
+    let pa: Vec<u32> = Vec.filled(n, 0)
+    let pb: Vec<u32> = Vec.filled(n, 0)
+    let _ = Win.peek32(mut pa, a.bits, n * 4)
+    let _ = Win.peek32(mut pb, b.bits, n * 4)
+    let out: Vec<u32> = Vec.with_capacity<u32>(n)
+    for i in 0..n {
+        let al = 255 - iclamp(green_of(pb[i]).to_i32() - green_of(pa[i]).to_i32(), 0, 255)
+        if al == 0 {
+            out.push(0)
+            continue
+        }
+        out.push(argb(al.to_u32(), unmix(red_of(pa[i]), al), unmix(green_of(pa[i]), al), unmix(blue_of(pa[i]), al)))
+    }
+    src = Bmp.from_pixels(size, size, out)
+    a.free()
+    b.free()
+    for o in [white, ii.mask, ii.color] { if o != 0 { let _ = Win.delete_object(o) } }
+    let _ = Win.destroy_icon(icon)
+    CursorShot { img: src, x: info.x - ii.xhot.to_i32(), y: info.y - ii.yhot.to_i32() }
+}
+/// Ritaglia una regione dalla bitmap congelata; le zone fuori da ogni monitor restano trasparenti.
+pub fn crop_screen(screen: Bmp, v: Rect, area0: Rect, monitors: [Rect], cursor: CursorShot) -> Bmp needs { Gp } {
+    let area = area0.cross(v)
+    let out = Bmp.new(area.w, area.h)
+    let g = Gfx.of(out)
+    g.replace(true)
+    g.interp(INTERP_NEAREST)
+    g.pixel(PIXEL_HALF)
+    for m in monitors {
+        let p = m.cross(area)
+        if p.empty() { continue }
+        g.part_i(screen, rect(p.x - area.x, p.y - area.y, p.w, p.h), rect(p.x - v.x, p.y - v.y, p.w, p.h))
+    }
+    if cursor.img.ok() {
+        g.replace(false)
+        g.image(cursor.img, rect(cursor.x - area.x, cursor.y - area.y, cursor.img.w(), cursor.img.ht()).f())
+    }
+    g.free()
+    out
+}
+
+// ---- finestre -------------------------------------------------------------------------------
+
+pub struct WindowInfo { h: u64, r: Rect, title: str }
+pub fn window_bounds(h: u64) -> Rect needs { Win } {
+    let r = RECT {}
+    if Win.dwm_rect(h, 9, mut r, 16) == 0 && !r.rect().empty() { return r.rect() }
+    if Win.get_window_rect(h, mut r) != 0 { r.rect() } else { Rect {} }
+}
+/// Le finestre visibili in ordine Z (la prima è quella più in alto), escluse quelle di questo processo.
+pub fn windows_now(v: Rect) -> Vec<WindowInfo> needs { Win } {
+    let out: Vec<WindowInfo> = []
+    let own = Win.current_pid()
+    let h = Win.get_top_window(0)
+    while h != 0 {
+        let at = h
+        h = Win.get_window(h, 2)
+        if Win.is_visible(at) == 0 || Win.is_iconic(at) != 0 { continue }
+        let cloaked: u32 = 0
+        if Win.dwm_attr(at, 14, mut cloaked, 4) == 0 && cloaked != 0 { continue }
+        if Win.get_window_ptr(at, -20) & 0x20 != 0 { continue }
+        let pid: u32 = 0
+        let _ = Win.get_window_pid(at, mut pid)
+        if pid == own { continue }
+        let r = window_bounds(at).cross(v)
+        if r.w < 2 || r.h < 2 { continue }
+        out.push(WindowInfo { h: at, r, title: window_text(at) })
+    }
+    out
+}
+pub fn child_rects(parent: u64, clip: Rect, mut out: Vec<Rect>) needs { Win } {
+    let h = Win.get_window(parent, 5)
+    while h != 0 && out.len() < 2000 {
+        let r = RECT {}
+        if Win.is_visible(h) != 0 && Win.get_window_rect(h, mut r) != 0 {
+            let b = r.rect().cross(clip)
+            if b.w >= 16 && b.h >= 16 { out.push(b) }
+            child_rects(h, clip, mut out)
+        }
+        h = Win.get_window(h, 2)
+    }
+}
+/// Le aree selezionabili sotto il punto: prima la finestra intera, poi le figlie dalla più grande alla più piccola.
+pub fn WindowInfo.candidates(w: WindowInfo, p: Point) -> Vec<Rect> needs { Win } {
+    let all: Vec<Rect> = []
+    child_rects(w.h, w.r, mut all)
+    let out: Vec<Rect> = [w.r]
+    while true {
+        let best = Rect {}
+        for c in all { if c.has(p) && !out.contains(c) && c.w.to_i64() * c.h.to_i64() > best.w.to_i64() * best.h.to_i64() { best = c } }
+        if best.empty() { return out }
+        out.push(best)
+    }
+    out
+}
+/// Titolo e nome del processo di una finestra, per il nome del file.
+pub fn describe_window(h: u64) -> (str, str) needs { Win } {
+    if h == 0 { return ("", "") }
+    let pid: u32 = 0
+    let _ = Win.get_window_pid(h, mut pid)
+    let p = Win.open_process(0x1000, 0, pid)
+    let name = ""
+    if p != 0 {
+        let b: Vec<u16> = Vec.filled(1024, 0)
+        let n: u32 = 1024
+        if Win.process_image(p, 0, mut b, mut n) != 0 { name = file_name(from_utf16(b)) }
+        let _ = Win.close_handle(p)
+    }
+    if lower(name).ends_with(".exe") { name = name[0..name.len() - 4].clone() }
+    (window_text(h), name)
+}
+
+test "crop leaves the area outside monitors transparent" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        let s = Bmp.new(200, 100)
+        let g = Gfx.of(s)
+        g.clear(rgb(255, 0, 0))
+        g.free()
+        let r = crop_screen(s, rect(-100, 0, 200, 100), rect(-50, 10, 100, 20), [rect(-100, 0, 100, 100)], CursorShot {})
+        assert r.w() == 100 && r.ht() == 20 && r.pixel(10, 5) == rgb(255, 0, 0) && alpha_of(r.pixel(80, 5)) == 0
+        let v = virtual_screen()
+        let d = grab_screen(v)
+        let b = d.view_bmp()
+        assert b.w() == v.w && b.ht() == v.h
+        b.free()
+        d.free()
+        let c = grab_cursor()
+        assert !c.img.ok() || c.img.w() == 128
+    }
+}

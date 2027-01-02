@@ -1,0 +1,75 @@
+/// Una combinazione di tasti, scritta nelle impostazioni come "Ctrl+Shift+PrintScreen" (nomi dei tasti di .NET).
+namespace snap
+
+@derive(Copy, Eq) pub struct Hotkey { key: i32 = 0, ctrl: bool = false, alt: bool = false, shift: bool = false, win: bool = false }
+const KEY_NAMES: str = "8 Back,9 Tab,12 Clear,13 Return,13 Enter,19 Pause,20 Capital,20 CapsLock,27 Escape,32 Space,33 PageUp,33 Prior,34 Next,34 PageDown,35 End,36 Home,37 Left,38 Up,39 Right,40 Down,41 Select,42 Print,43 Execute,44 PrintScreen,44 Snapshot,45 Insert,46 Delete,47 Help,93 Apps,95 Sleep,106 Multiply,107 Add,108 Separator,109 Subtract,110 Decimal,111 Divide,144 NumLock,145 Scroll,166 BrowserBack,167 BrowserForward,168 BrowserRefresh,169 BrowserStop,170 BrowserSearch,171 BrowserFavorites,172 BrowserHome,173 VolumeMute,174 VolumeDown,175 VolumeUp,176 MediaNextTrack,177 MediaPreviousTrack,178 MediaStop,179 MediaPlayPause,180 LaunchMail,181 SelectMedia,182 LaunchApplication1,183 LaunchApplication2,186 Oem1,186 OemSemicolon,187 Oemplus,188 Oemcomma,189 OemMinus,190 OemPeriod,191 OemQuestion,191 Oem2,192 Oemtilde,192 Oem3,219 OemOpenBrackets,219 Oem4,220 Oem5,220 OemPipe,221 Oem6,221 OemCloseBrackets,222 Oem7,222 OemQuotes,223 Oem8,226 OemBackslash,226 Oem102"
+
+pub fn key_name(k: i32) -> str {
+    if k >= 65 && k <= 90 { return char_of(k) }
+    if k >= 48 && k <= 57 { return "D${k - 48}" }
+    if k >= 96 && k <= 105 { return "NumPad${k - 96}" }
+    if k >= 112 && k <= 135 { return "F${k - 111}" }
+    for e in KEY_NAMES.split(",") { if e.starts_with("$k ") { return e["$k ".len()..e.len()].clone() } }
+    ""
+}
+fn char_of(k: i32) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(k.to_u8())
+    b.to_str() ?? ""
+}
+pub fn key_code(name0: str) -> i32 {
+    let n = lower(name0)
+    if n == "stamp" || n == "prtsc" { return 44 }
+    for k in 1..256i32 { if lower(key_name(k)) == n && !n.is_empty() { return k } }
+    for e in KEY_NAMES.split(",") {
+        let i = 0u64
+        while e.byte(i) != 32 { i += 1 }
+        if lower(e[i + 1..e.len()].clone()) == n { return parse_int(e[0..i].clone()) ?? 0 }
+    }
+    0
+}
+pub fn parse_hotkey(text: str) -> Hotkey {
+    let h = Hotkey {}
+    for raw in text.split("+") {
+        let p = raw.trim().clone()
+        match lower(p) {
+            "" => {}
+            "ctrl" | "control" => { h.ctrl = true }
+            "alt" => { h.alt = true }
+            "shift" | "maiusc" => { h.shift = true }
+            "win" => { h.win = true }
+            _ => {
+                h.key = key_code(p)
+                if h.key == 0 { return Hotkey {} }
+            }
+        }
+    }
+    if h.key == 0 { Hotkey {} } else { h }
+}
+pub fn Hotkey.text(h: Hotkey) -> str {
+    if h.key == 0 { return "" }
+    "${if h.ctrl { "Ctrl+" } else { "" }}${if h.alt { "Alt+" } else { "" }}${if h.shift { "Shift+" } else { "" }}${if h.win { "Win+" } else { "" }}${key_name(h.key)}"
+}
+pub fn Hotkey.display(h: Hotkey) -> str needs { Win } {
+    if is_english() { h.text() } else { h.text().replace("PrintScreen", "Stamp").replace("Shift", "Maiusc") }
+}
+pub fn shown_hotkey(text: str) -> str needs { Win } { parse_hotkey(text).display() }
+/// Dal tasto premuto coi modificatori attuali; vuota per i soli modificatori.
+pub fn hotkey_from_key(vk: i32) -> Hotkey needs { Win } {
+    if vk == 16 || vk == 17 || vk == 18 || vk == 91 || vk == 92 || (vk >= 160 && vk <= 165) { return Hotkey {} }
+    Hotkey { key: vk, ctrl: key_down(17), alt: key_down(18), shift: key_down(16) }
+}
+
+test "hotkeys" {
+    let h = parse_hotkey("ctrl + Maiusc+Stamp")
+    assert (h == Hotkey { key: 44, ctrl: true, shift: true }) && h.text() == "Ctrl+Shift+PrintScreen"
+    assert parse_hotkey("Alt+F4").text() == "Alt+F4" && parse_hotkey("Win+D1").text() == "Win+D1" && parse_hotkey("PageDown").text() == "Next"
+    assert parse_hotkey("").key == 0 && parse_hotkey("Ctrl").key == 0 && parse_hotkey("Ctrl+Boh").key == 0
+    provide { Win } {
+        set_language("it")
+        assert shown_hotkey("Shift+PrintScreen") == "Maiusc+Stamp"
+        set_language("en")
+        assert shown_hotkey("Shift+PrintScreen") == "Shift+PrintScreen"
+        set_language("it")
+    }
+}

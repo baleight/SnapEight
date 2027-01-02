@@ -1,0 +1,412 @@
+/// GDI+ (API piatta di gdiplus.dll): le stesse funzioni che usa System.Drawing, così il disegno è identico all'originale.
+/// I tipi sono handle copiabili; chi li crea li libera con `defer x.free()`.
+namespace snap
+
+/// ARGB a 32 bit, come Color.ToArgb.
+pub fn argb(a: u32, r: u32, g: u32, b: u32) -> u32 { (a << 24) | (r << 16) | (g << 8) | b }
+pub fn rgb(r: u32, g: u32, b: u32) -> u32 { argb(255, r, g, b) }
+pub fn alpha_of(c: u32) -> u32 { c >> 24 }
+pub fn red_of(c: u32) -> u32 { (c >> 16) & 255 }
+pub fn green_of(c: u32) -> u32 { (c >> 8) & 255 }
+pub fn blue_of(c: u32) -> u32 { c & 255 }
+pub fn with_alpha(a: u32, c: u32) -> u32 { (a << 24) | (c & 0xFFFFFF) }
+/// Color.GetBrightness: media di massimo e minimo.
+pub fn brightness(c: u32) -> f32 {
+    let hi = std.num.max(red_of(c), std.num.max(green_of(c), blue_of(c)))
+    let lo = std.num.min(red_of(c), std.num.min(green_of(c), blue_of(c)))
+    (hi + lo).to_f32() / 510.0
+}
+pub const WHITE: u32 = 0xFFFFFFFF
+pub const BLACK: u32 = 0xFF000000
+pub const CLEAR: u32 = 0x00FFFFFF
+
+// Versione 2 come .NET: la 1 sfuma in modo diverso il bordo delle immagini ridimensionate
+@derive(Copy) @repr(C) pub struct GpStartup { version: u32 = 2, pad: u32 = 0, debug: u64 = 0, no_thread: i32 = 0, no_codecs: i32 = 0, params: i32 = 0, pad2: i32 = 0 }
+@derive(Copy) @repr(C) pub struct GpMatrix { m: [f32; 25] }
+@derive(Copy) @repr(C) pub struct LockData { w: u32 = 0, h: u32 = 0, stride: i32 = 0, format: i32 = 0, scan0: u64 = 0, reserved: u64 = 0 }
+
+pub extern service Gp {
+    fn startup(mut token: u64, s: GpStartup, out: u64) -> i32 = "GdiplusStartup"
+    fn g_from_dc(dc: u64, mut g: u64) -> i32 = "GdipCreateFromHDC"
+    fn g_from_image(i: u64, mut g: u64) -> i32 = "GdipGetImageGraphicsContext"
+    fn g_delete(g: u64) -> i32 = "GdipDeleteGraphics"
+    fn g_save(g: u64, mut s: u32) -> i32 = "GdipSaveGraphics"
+    fn g_restore(g: u64, s: u32) -> i32 = "GdipRestoreGraphics"
+    fn g_translate(g: u64, x: f32, y: f32, order: i32) -> i32 = "GdipTranslateWorldTransform"
+    fn g_scale(g: u64, x: f32, y: f32, order: i32) -> i32 = "GdipScaleWorldTransform"
+    fn g_rotate(g: u64, a: f32, order: i32) -> i32 = "GdipRotateWorldTransform"
+    fn matrix(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32, mut m: u64) -> i32 = "GdipCreateMatrix2"
+    fn matrix_delete(m: u64) -> i32 = "GdipDeleteMatrix"
+    fn path_transform(p: u64, m: u64) -> i32 = "GdipTransformPath"
+    fn g_reset(g: u64) -> i32 = "GdipResetWorldTransform"
+    fn g_smoothing(g: u64, m: i32) -> i32 = "GdipSetSmoothingMode"
+    fn g_interp(g: u64, m: i32) -> i32 = "GdipSetInterpolationMode"
+    fn g_pixel(g: u64, m: i32) -> i32 = "GdipSetPixelOffsetMode"
+    fn g_comp(g: u64, m: i32) -> i32 = "GdipSetCompositingMode"
+    fn g_hint(g: u64, m: i32) -> i32 = "GdipSetTextRenderingHint"
+    fn g_clip_rect(g: u64, x: i32, y: i32, w: i32, h: i32, mode: i32) -> i32 = "GdipSetClipRectI"
+    fn g_clip_path(g: u64, p: u64, mode: i32) -> i32 = "GdipSetClipPath"
+    fn g_clip_reset(g: u64) -> i32 = "GdipResetClip"
+    fn g_flush(g: u64, sync: i32) -> i32 = "GdipFlush"
+    fn g_clear(g: u64, c: u32) -> i32 = "GdipGraphicsClear"
+    fn fill_rect(g: u64, b: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipFillRectangle"
+    fn fill_rect_i(g: u64, b: u64, x: i32, y: i32, w: i32, h: i32) -> i32 = "GdipFillRectangleI"
+    fn fill_ellipse(g: u64, b: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipFillEllipse"
+    fn fill_path(g: u64, b: u64, p: u64) -> i32 = "GdipFillPath"
+    fn draw_path(g: u64, pen: u64, p: u64) -> i32 = "GdipDrawPath"
+    fn draw_line(g: u64, pen: u64, x1: f32, y1: f32, x2: f32, y2: f32) -> i32 = "GdipDrawLine"
+    fn draw_lines(g: u64, pen: u64, @ptr p: [PointF], n: i32) -> i32 = "GdipDrawLines"
+    fn draw_rect(g: u64, pen: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipDrawRectangle"
+    fn draw_ellipse(g: u64, pen: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipDrawEllipse"
+    fn draw_image(g: u64, i: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipDrawImageRect"
+    fn draw_image_part(g: u64, i: u64, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, unit: i32, attr: u64, cb: u64, data: u64) -> i32 = "GdipDrawImageRectRect"
+    fn draw_string(g: u64, @ptr s: [u16], n: i32, font: u64, area: RectF, fmt: u64, b: u64) -> i32 = "GdipDrawString"
+    fn measure_string(g: u64, @ptr s: [u16], n: i32, font: u64, area: RectF, fmt: u64, mut out: RectF, mut chars: i32, mut lines: i32) -> i32 = "GdipMeasureString"
+    fn brush(c: u32, mut b: u64) -> i32 = "GdipCreateSolidFill"
+    fn brush_texture(i: u64, wrap: i32, mut b: u64) -> i32 = "GdipCreateTexture"
+    fn brush_delete(b: u64) -> i32 = "GdipDeleteBrush"
+    fn pen(c: u32, w: f32, unit: i32, mut p: u64) -> i32 = "GdipCreatePen1"
+    fn pen_join(p: u64, j: i32) -> i32 = "GdipSetPenLineJoin"
+    fn pen_start(p: u64, c: i32) -> i32 = "GdipSetPenStartCap"
+    fn pen_end(p: u64, c: i32) -> i32 = "GdipSetPenEndCap"
+    fn pen_custom_start(p: u64, c: u64) -> i32 = "GdipSetPenCustomStartCap"
+    fn pen_custom_end(p: u64, c: u64) -> i32 = "GdipSetPenCustomEndCap"
+    fn pen_dash(p: u64, d: i32) -> i32 = "GdipSetPenDashStyle"
+    fn pen_delete(p: u64) -> i32 = "GdipDeletePen"
+    fn arrow_cap(h: f32, w: f32, fill: i32, mut c: u64) -> i32 = "GdipCreateAdjustableArrowCap"
+    fn cap_delete(c: u64) -> i32 = "GdipDeleteCustomLineCap"
+    fn path(mode: i32, mut p: u64) -> i32 = "GdipCreatePath"
+    fn path_delete(p: u64) -> i32 = "GdipDeletePath"
+    fn path_clone(p: u64, mut q: u64) -> i32 = "GdipClonePath"
+    fn path_mode(p: u64, mode: i32) -> i32 = "GdipSetPathFillMode"
+    fn path_rect(p: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipAddPathRectangle"
+    fn path_arc(p: u64, x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32) -> i32 = "GdipAddPathArc"
+    fn path_ellipse(p: u64, x: f32, y: f32, w: f32, h: f32) -> i32 = "GdipAddPathEllipse"
+    fn path_line(p: u64, x1: f32, y1: f32, x2: f32, y2: f32) -> i32 = "GdipAddPathLine"
+    fn path_lines(p: u64, @ptr v: [PointF], n: i32) -> i32 = "GdipAddPathLine2"
+    fn path_bezier(p: u64, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4: f32) -> i32 = "GdipAddPathBezier"
+    fn path_polygon(p: u64, @ptr v: [PointF], n: i32) -> i32 = "GdipAddPathPolygon"
+    fn path_curve(p: u64, @ptr v: [PointF], n: i32, tension: f32) -> i32 = "GdipAddPathCurve2"
+    fn path_path(p: u64, q: u64, connect: i32) -> i32 = "GdipAddPathPath"
+    fn path_string(p: u64, @ptr s: [u16], n: i32, family: u64, style: i32, em: f32, area: RectF, fmt: u64) -> i32 = "GdipAddPathString"
+    fn path_close(p: u64) -> i32 = "GdipClosePathFigure"
+    fn path_start(p: u64) -> i32 = "GdipStartPathFigure"
+    fn path_has(p: u64, x: f32, y: f32, g: u64, mut hit: i32) -> i32 = "GdipIsVisiblePathPoint"
+    fn path_outline_has(p: u64, x: f32, y: f32, pen: u64, g: u64, mut hit: i32) -> i32 = "GdipIsOutlineVisiblePathPoint"
+    fn family(@ptr name: [u16], coll: u64, mut f: u64) -> i32 = "GdipCreateFontFamilyFromName"
+    fn family_sans(mut f: u64) -> i32 = "GdipGetGenericFontFamilySansSerif"
+    fn family_delete(f: u64) -> i32 = "GdipDeleteFontFamily"
+    fn family_has_style(f: u64, style: i32, mut ok: i32) -> i32 = "GdipIsStyleAvailable"
+    fn fonts_installed(mut c: u64) -> i32 = "GdipNewInstalledFontCollection"
+    fn fonts_count(c: u64, mut n: i32) -> i32 = "GdipGetFontCollectionFamilyCount"
+    fn fonts_list(c: u64, n: i32, @ptr mut out: [u64], mut got: i32) -> i32 = "GdipGetFontCollectionFamilyList"
+    fn family_name(f: u64, @ptr mut name: [u16], lang: u16) -> i32 = "GdipGetFamilyName"
+    fn font(f: u64, em: f32, style: i32, unit: i32, mut out: u64) -> i32 = "GdipCreateFont"
+    fn font_height(f: u64, dpi: f32, mut h: f32) -> i32 = "GdipGetFontHeightGivenDPI"
+    fn font_delete(f: u64) -> i32 = "GdipDeleteFont"
+    fn format(attr: i32, lang: u16, mut f: u64) -> i32 = "GdipCreateStringFormat"
+    fn format_align(f: u64, a: i32) -> i32 = "GdipSetStringFormatAlign"
+    fn format_line_align(f: u64, a: i32) -> i32 = "GdipSetStringFormatLineAlign"
+    fn format_trim(f: u64, t: i32) -> i32 = "GdipSetStringFormatTrimming"
+    fn format_hotkey(f: u64, t: i32) -> i32 = "GdipSetStringFormatHotkeyPrefix"
+    fn format_delete(f: u64) -> i32 = "GdipDeleteStringFormat"
+    fn bmp(w: i32, h: i32, stride: i32, fmt: i32, scan0: u64, mut b: u64) -> i32 = "GdipCreateBitmapFromScan0"
+    fn bmp_stream(s: u64, mut b: u64) -> i32 = "GdipCreateBitmapFromStream"
+    fn bmp_hbitmap(h: u64, pal: u64, mut b: u64) -> i32 = "GdipCreateBitmapFromHBITMAP"
+    fn bmp_to_hbitmap(b: u64, mut h: u64, bg: u32) -> i32 = "GdipCreateHBITMAPFromBitmap"
+    fn bmp_area(x: i32, y: i32, w: i32, h: i32, fmt: i32, src: u64, mut b: u64) -> i32 = "GdipCloneBitmapAreaI"
+    fn bmp_lock(b: u64, r: Rect, flags: u32, fmt: i32, mut d: LockData) -> i32 = "GdipBitmapLockBits"
+    fn bmp_unlock(b: u64, d: LockData) -> i32 = "GdipBitmapUnlockBits"
+    fn bmp_pixel(b: u64, x: i32, y: i32, mut c: u32) -> i32 = "GdipBitmapGetPixel"
+    fn image_delete(i: u64) -> i32 = "GdipDisposeImage"
+    fn image_w(i: u64, mut w: u32) -> i32 = "GdipGetImageWidth"
+    fn image_h(i: u64, mut h: u32) -> i32 = "GdipGetImageHeight"
+    fn image_flip(i: u64, t: i32) -> i32 = "GdipImageRotateFlip"
+    fn image_save(i: u64, s: u64, clsid: Guid, params: u64) -> i32 = "GdipSaveImageToStream"
+    fn mem_stream(@ptr b: [u8], n: u32) -> u64 = "SHCreateMemStream"
+    fn new_stream(h: u64, free: i32, mut s: u64) -> i32 = "CreateStreamOnHGlobal"
+    fn stream_handle(s: u64, mut h: u64) -> i32 = "GetHGlobalFromStream"
+    fn global_lock(h: u64) -> u64 = "GlobalLock"
+    fn global_unlock(h: u64) -> i32 = "GlobalUnlock"
+    fn stream_size(s: u64, mut n: u64) -> i32 = "IStream_Size"
+    fn stream_release(mut s: u64) = "IUnknown_AtomicRelease"
+    fn attr(mut a: u64) -> i32 = "GdipCreateImageAttributes"
+    fn attr_matrix(a: u64, kind: i32, on: i32, m: GpMatrix, gray: u64, flags: i32) -> i32 = "GdipSetImageAttributesColorMatrix"
+    fn attr_wrap(a: u64, wrap: i32, c: u32, clamp: i32) -> i32 = "GdipSetImageAttributesWrapMode"
+    fn attr_delete(a: u64) -> i32 = "GdipDisposeImageAttributes"
+}
+
+@derive(Copy, Eq) pub struct Bmp { h: u64 = 0 }
+@derive(Copy) pub struct Gfx { h: u64 }
+@derive(Copy) pub struct Path { h: u64 }
+@derive(Copy) pub struct Pen { h: u64 }
+@derive(Copy) pub struct Brush { h: u64 }
+@derive(Copy) pub struct Font { h: u64, family: u64, px: f32, style: i32 }
+
+pub const SMOOTH_NONE: i32 = 3
+pub const SMOOTH_AA: i32 = 4
+pub const INTERP_NEAREST: i32 = 5
+pub const INTERP_BICUBIC: i32 = 7
+pub const INTERP_BILINEAR: i32 = 6
+pub const PIXEL_DEFAULT: i32 = 0
+pub const PIXEL_HIGH: i32 = 2
+pub const PIXEL_NONE: i32 = 3
+pub const PIXEL_HALF: i32 = 4
+pub const FMT_ARGB: i32 = 0x26200A
+pub const FMT_RGB32: i32 = 0x22009
+pub const HINT_AA_GRID: i32 = 3
+pub const HINT_CLEARTYPE: i32 = 5
+
+pub fn gdiplus_start() -> bool needs { Gp } {
+    let token = 0u64
+    Gp.startup(mut token, GpStartup {}, 0) == 0
+}
+
+pub fn Bmp.new(w: i32, h: i32) -> Bmp needs { Gp } {
+    let b = 0u64
+    let _ = Gp.bmp(w, h, 0, FMT_ARGB, 0, mut b)
+    Bmp { h: b }
+}
+pub fn Bmp.ok(b: Bmp) -> bool { b.h != 0 }
+pub fn Bmp.w(b: Bmp) -> i32 needs { Gp } {
+    let v = 0u32
+    let _ = Gp.image_w(b.h, mut v)
+    v.to_i32()
+}
+pub fn Bmp.ht(b: Bmp) -> i32 needs { Gp } {
+    let v = 0u32
+    let _ = Gp.image_h(b.h, mut v)
+    v.to_i32()
+}
+pub fn Bmp.full(b: Bmp) -> Rect needs { Gp } { rect(0, 0, b.w(), b.ht()) }
+pub fn Bmp.free(b: Bmp) needs { Gp } { if b.h != 0 { let _ = Gp.image_delete(b.h) } }
+pub fn Bmp.dup(b: Bmp) -> Bmp needs { Gp } {
+    let out = 0u64
+    let _ = Gp.bmp_area(0, 0, b.w(), b.ht(), FMT_ARGB, b.h, mut out)
+    Bmp { h: out }
+}
+pub fn Bmp.pixel(b: Bmp, x: i32, y: i32) -> u32 needs { Gp } {
+    let c = 0u32
+    let _ = Gp.bmp_pixel(b.h, x, y, mut c)
+    c
+}
+/// Tutti i pixel in ARGB, riga per riga.
+pub fn Bmp.pixels(b: Bmp) -> Vec<u32> needs { Gp, Win } {
+    let w = b.w().to_u64()
+    let h = b.ht().to_u64()
+    let out: Vec<u32> = Vec.filled(w * h, 0)
+    let d = LockData {}
+    if Gp.bmp_lock(b.h, b.full(), 1, FMT_ARGB, mut d) != 0 { return out }
+    for y in 0..h { let _ = Win.peek32(mut out.items.slice_mut(y * w, (y + 1) * w), d.scan0 + y * d.stride.to_u64(), w * 4) }
+    let _ = Gp.bmp_unlock(b.h, d)
+    out
+}
+pub fn Bmp.from_pixels(w: i32, h: i32, px: [u32]) -> Bmp needs { Gp, Win } {
+    let b = Bmp.new(w, h)
+    let d = LockData {}
+    if Gp.bmp_lock(b.h, rect(0, 0, w, h), 2, FMT_ARGB, mut d) != 0 { return b }
+    let row = w.to_u64()
+    for y in 0..h.to_u64() { let _ = Win.poke32(d.scan0 + y * d.stride.to_u64(), px[y * row..(y + 1) * row], row * 4) }
+    let _ = Gp.bmp_unlock(b.h, d)
+    b
+}
+
+pub fn Gfx.of(b: Bmp) -> Gfx needs { Gp } {
+    let g = 0u64
+    let _ = Gp.g_from_image(b.h, mut g)
+    Gfx { h: g }
+}
+pub fn Gfx.dc(dc: u64) -> Gfx needs { Gp } {
+    let g = 0u64
+    let _ = Gp.g_from_dc(dc, mut g)
+    Gfx { h: g }
+}
+pub fn Gfx.free(g: Gfx) needs { Gp } { let _ = Gp.g_delete(g.h) }
+pub fn Gfx.save(g: Gfx) -> u32 needs { Gp } {
+    let s = 0u32
+    let _ = Gp.g_save(g.h, mut s)
+    s
+}
+pub fn Gfx.restore(g: Gfx, s: u32) needs { Gp } { let _ = Gp.g_restore(g.h, s) }
+pub fn Gfx.shift(g: Gfx, x: f32, y: f32) needs { Gp } { let _ = Gp.g_translate(g.h, x, y, 0) }
+pub fn Gfx.zoom(g: Gfx, z: f32) needs { Gp } { let _ = Gp.g_scale(g.h, z, z, 0) }
+pub fn Gfx.turn(g: Gfx, degrees: f32) needs { Gp } { let _ = Gp.g_rotate(g.h, degrees, 0) }
+pub fn Gfx.clip_path(g: Gfx, p: Path) needs { Gp } { let _ = Gp.g_clip_path(g.h, p.h, 1) }
+pub fn Gfx.lines(g: Gfx, p: Pen, v: [PointF]) needs { Gp } { let _ = Gp.draw_lines(g.h, p.h, v, v.len.to_i32()) }
+pub fn Gfx.box(g: Gfx, p: Pen, r: RectF) needs { Gp } { let _ = Gp.draw_rect(g.h, p.h, r.x, r.y, r.w, r.h) }
+pub fn Gfx.untransform(g: Gfx) needs { Gp } { let _ = Gp.g_reset(g.h) }
+pub fn Gfx.smooth(g: Gfx, on: bool) needs { Gp } { let _ = Gp.g_smoothing(g.h, if on { SMOOTH_AA } else { SMOOTH_NONE }) }
+pub fn Gfx.interp(g: Gfx, m: i32) needs { Gp } { let _ = Gp.g_interp(g.h, m) }
+pub fn Gfx.pixel(g: Gfx, m: i32) needs { Gp } { let _ = Gp.g_pixel(g.h, m) }
+/// true: i pixel si sostituiscono invece di fondersi (CompositingMode.SourceCopy).
+pub fn Gfx.replace(g: Gfx, on: bool) needs { Gp } { let _ = Gp.g_comp(g.h, if on { 1 } else { 0 }) }
+pub fn Gfx.hint(g: Gfx, m: i32) needs { Gp } { let _ = Gp.g_hint(g.h, m) }
+pub fn Gfx.clip(g: Gfx, r: Rect) needs { Gp } { let _ = Gp.g_clip_rect(g.h, r.x, r.y, r.w, r.h, 0) }
+pub fn Gfx.clip_and(g: Gfx, r: Rect) needs { Gp } { let _ = Gp.g_clip_rect(g.h, r.x, r.y, r.w, r.h, 1) }
+pub fn Gfx.clip_out(g: Gfx, r: Rect) needs { Gp } { let _ = Gp.g_clip_rect(g.h, r.x, r.y, r.w, r.h, 4) }
+pub fn Gfx.clear(g: Gfx, c: u32) needs { Gp } { let _ = Gp.g_clear(g.h, c) }
+pub fn Gfx.fill(g: Gfx, c: u32, r: Rect) needs { Gp } {
+    let b = Brush.new(c)
+    let _ = Gp.fill_rect_i(g.h, b.h, r.x, r.y, r.w, r.h)
+    b.free()
+}
+pub fn Gfx.fill_f(g: Gfx, c: u32, r: RectF) needs { Gp } {
+    let b = Brush.new(c)
+    let _ = Gp.fill_rect(g.h, b.h, r.x, r.y, r.w, r.h)
+    b.free()
+}
+pub fn Gfx.disc(g: Gfx, c: u32, r: RectF) needs { Gp } {
+    let b = Brush.new(c)
+    let _ = Gp.fill_ellipse(g.h, b.h, r.x, r.y, r.w, r.h)
+    b.free()
+}
+pub fn Gfx.frame(g: Gfx, c: u32, r: Rect) needs { Gp } {
+    let p = Pen.new(c, 1.0)
+    let _ = Gp.draw_rect(g.h, p.h, r.x.to_f32(), r.y.to_f32(), r.w.to_f32(), r.h.to_f32())
+    p.free()
+}
+pub fn Gfx.line(g: Gfx, p: Pen, a: PointF, b: PointF) needs { Gp } { let _ = Gp.draw_line(g.h, p.h, a.x, a.y, b.x, b.y) }
+pub fn Gfx.ring(g: Gfx, p: Pen, r: RectF) needs { Gp } { let _ = Gp.draw_ellipse(g.h, p.h, r.x, r.y, r.w, r.h) }
+pub fn Gfx.fill_path(g: Gfx, c: u32, p: Path) needs { Gp } {
+    let b = Brush.new(c)
+    let _ = Gp.fill_path(g.h, b.h, p.h)
+    b.free()
+}
+pub fn Gfx.stroke(g: Gfx, pen: Pen, p: Path) needs { Gp } { let _ = Gp.draw_path(g.h, pen.h, p.h) }
+pub fn Gfx.image(g: Gfx, b: Bmp, r: RectF) needs { Gp } { let _ = Gp.draw_image(g.h, b.h, r.x, r.y, r.w, r.h) }
+pub fn Gfx.part(g: Gfx, b: Bmp, to: RectF, src: RectF, attr: u64) needs { Gp } {
+    let _ = Gp.draw_image_part(g.h, b.h, to.x, to.y, to.w, to.h, src.x, src.y, src.w, src.h, 2, attr, 0, 0)
+}
+pub fn Gfx.part_i(g: Gfx, b: Bmp, to: Rect, src: Rect) needs { Gp } { g.part(b, to.f(), src.f(), 0) }
+
+pub fn Brush.new(c: u32) -> Brush needs { Gp } {
+    let b = 0u64
+    let _ = Gp.brush(c, mut b)
+    Brush { h: b }
+}
+pub fn Brush.free(b: Brush) needs { Gp } { let _ = Gp.brush_delete(b.h) }
+pub fn Pen.new(c: u32, w: f32) -> Pen needs { Gp } {
+    let p = 0u64
+    let _ = Gp.pen(c, w, 0, mut p)
+    Pen { h: p }
+}
+pub fn Pen.round(c: u32, w: f32) -> Pen needs { Gp } {
+    let p = Pen.new(c, w)
+    let _ = Gp.pen_join(p.h, 2)
+    p
+}
+pub fn Pen.caps(p: Pen) needs { Gp } {
+    let _ = Gp.pen_start(p.h, 2)
+    let _ = Gp.pen_end(p.h, 2)
+}
+pub fn Pen.dashed(p: Pen) needs { Gp } { let _ = Gp.pen_dash(p.h, 1) }
+pub fn Pen.free(p: Pen) needs { Gp } { let _ = Gp.pen_delete(p.h) }
+
+pub fn Path.new() -> Path needs { Gp } {
+    let p = 0u64
+    let _ = Gp.path(0, mut p)
+    Path { h: p }
+}
+pub fn Path.free(p: Path) needs { Gp } { let _ = Gp.path_delete(p.h) }
+pub fn Path.ellipse(p: Path, r: RectF) needs { Gp } { let _ = Gp.path_ellipse(p.h, r.x, r.y, r.w, r.h) }
+pub fn Path.line(p: Path, a: PointF, b: PointF) needs { Gp } { let _ = Gp.path_line(p.h, a.x, a.y, b.x, b.y) }
+pub fn Path.polygon(p: Path, v: [PointF]) needs { Gp } { let _ = Gp.path_polygon(p.h, v, v.len.to_i32()) }
+pub fn Path.bezier(p: Path, a: PointF, b: PointF, c: PointF, d: PointF) needs { Gp } { let _ = Gp.path_bezier(p.h, a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y) }
+/// Path.CloseFigure e riempimento "non zero" (Winding).
+pub fn Path.winding(p: Path) needs { Gp } { let _ = Gp.path_mode(p.h, 1) }
+pub fn Path.close(p: Path) needs { Gp } { let _ = Gp.path_close(p.h) }
+pub fn Path.start(p: Path) needs { Gp } { let _ = Gp.path_start(p.h) }
+pub fn Path.has(p: Path, q: PointF) -> bool needs { Gp } {
+    let hit: i32 = 0
+    let _ = Gp.path_has(p.h, q.x, q.y, 0, mut hit)
+    hit != 0
+}
+pub fn Path.outline_has(p: Path, q: PointF, width: f32) -> bool needs { Gp } {
+    let pen = Pen.new(BLACK, width)
+    let hit: i32 = 0
+    let _ = Gp.path_outline_has(p.h, q.x, q.y, pen.h, 0, mut hit)
+    pen.free()
+    hit != 0
+}
+/// Un rettangolo con gli angoli arrotondati; con raggio sotto 1 px è un rettangolo normale.
+pub fn Path.rounded(r: RectF, radius0: f32) -> Path needs { Gp } {
+    let p = Path.new()
+    let radius = fmin(radius0, fmin(r.w, r.h) / 2.0)
+    if radius < 1.0 {
+        let _ = Gp.path_rect(p.h, r.x, r.y, r.w, r.h)
+        return p
+    }
+    let d = radius * 2.0
+    let _ = Gp.path_arc(p.h, r.x, r.y, d, d, 180.0, 90.0)
+    let _ = Gp.path_arc(p.h, r.right() - d, r.y, d, d, 270.0, 90.0)
+    let _ = Gp.path_arc(p.h, r.right() - d, r.bottom() - d, d, d, 0.0, 90.0)
+    let _ = Gp.path_arc(p.h, r.x, r.bottom() - d, d, d, 90.0, 90.0)
+    let _ = Gp.path_close(p.h)
+    p
+}
+
+/// Font in pixel; se la famiglia non c'è (o non ha quello stile) si usa quella generica, come System.Drawing.
+pub fn Font.new(name: str, px: f32, bold: bool, italic: bool) -> Font needs { Gp } {
+    let style: i32 = (if bold { 1 } else { 0 }) + (if italic { 2 } else { 0 })
+    let fam = 0u64
+    if Gp.family(wide(name), 0, mut fam) != 0 { let _ = Gp.family_sans(mut fam) }
+    let f = 0u64
+    let _ = Gp.font(fam, px, style, 2, mut f)
+    Font { h: f, family: fam, px, style }
+}
+pub fn Font.free(f: Font) needs { Gp } {
+    let _ = Gp.font_delete(f.h)
+    let _ = Gp.family_delete(f.family)
+}
+/// Font.Height di .NET: interlinea arrotondata per eccesso.
+pub fn Font.height(f: Font) -> i32 needs { Gp } {
+    let h: f32 = 0.0
+    let _ = Gp.font_height(f.h, 96.0, mut h)
+    iceil(h)
+}
+/// Formato con allineamento orizzontale e verticale (0 inizio, 1 centro, 2 fine).
+pub fn text_format(h: i32, v: i32) -> u64 needs { Gp } { text_format_flags(h, v, 0) }
+/// Con i flag di StringFormatFlags (0x1000: niente a capo).
+pub fn text_format_flags(h: i32, v: i32, flags: i32) -> u64 needs { Gp } {
+    let f = 0u64
+    let _ = Gp.format(flags, 0, mut f)
+    let _ = Gp.format_align(f, h)
+    let _ = Gp.format_line_align(f, v)
+    f
+}
+pub fn Gfx.text(g: Gfx, s: str, f: Font, c: u32, area: RectF, fmt: u64) needs { Gp } {
+    let w = utf16(s)
+    let b = Brush.new(c)
+    let _ = Gp.draw_string(g.h, w, w.len().to_i32(), f.h, area, fmt, b.h)
+    b.free()
+}
+pub fn Gfx.text_at(g: Gfx, s: str, f: Font, c: u32, x: f32, y: f32) needs { Gp } { g.text(s, f, c, rf(x, y, 0.0, 0.0), 0) }
+/// Larghezza e altezza del testo dentro una larghezza massima.
+pub fn Gfx.measure(g: Gfx, s: str, f: Font, max_w: f32) -> PointF needs { Gp } {
+    let w = utf16(s)
+    let out = RectF {}
+    let chars: i32 = 0
+    let lines: i32 = 0
+    let _ = Gp.measure_string(g.h, w, w.len().to_i32(), f.h, rf(0.0, 0.0, max_w, 100000.0), 0, mut out, mut chars, mut lines)
+    pt(out.w, out.h)
+}
+
+test "gdi+ draws and reads back" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        let b = Bmp.new(20, 10)
+        let g = Gfx.of(b)
+        g.fill(rgb(255, 0, 0), rect(0, 0, 20, 10))
+        g.free()
+        assert b.w() == 20 && b.ht() == 10
+        assert b.pixel(5, 5) == rgb(255, 0, 0)
+        let px = b.pixels()
+        assert px.len() == 200 && px[199] == rgb(255, 0, 0)
+        let c = Bmp.from_pixels(20, 10, px)
+        assert c.pixel(19, 9) == rgb(255, 0, 0)
+        let r = Path.rounded(rf(0.0, 0.0, 10.0, 10.0), 3.0)
+        assert r.has(pt(5.0, 5.0)) && !r.has(pt(0.1, 0.1))
+        let f = Font.new("Segoe UI", 16.0, true, false)
+        assert f.height() > 16
+    }
+}

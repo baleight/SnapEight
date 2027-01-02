@@ -1,0 +1,812 @@
+/// Il centro dell'applicazione: stato, messaggi delle finestre, area di notifica, scorciatoie ed esecuzione dei comandi.
+namespace snap
+
+pub const VERSION: str = "0.1.15"
+pub const MAIN_CLASS: str = "SnapBlood.Main"
+
+// Comandi, da scorciatoie, menu o riga di comando
+pub const C_REGION: i32 = 1
+pub const C_WINDOW: i32 = 2
+pub const C_ACTIVE: i32 = 3
+pub const C_FULL: i32 = 5
+pub const C_LAST: i32 = 6
+pub const C_TEXT: i32 = 7
+pub const C_SCROLL: i32 = 8
+pub const C_OPEN: i32 = 9
+pub const C_CLIPBOARD: i32 = 10
+pub const C_FOLDER: i32 = 11
+pub const C_HISTORY: i32 = 12
+pub const C_SETTINGS: i32 = 13
+pub const C_ABOUT: i32 = 14
+pub const C_EXIT: i32 = 15
+/// Da qui in su: un monitor (100 sotto il mouse, 101 tutti, 102… il primo, il secondo…) o una finestra dell'elenco (200…).
+const C_MONITOR: i32 = 100
+const C_LISTED: i32 = 200
+
+// Cosa fare con la risposta di un menu o di una domanda
+pub const R_TRAY: i32 = 1
+pub const R_PICK: i32 = 2
+pub const R_OVERWRITE: i32 = 3
+pub const R_SAVE_AS: i32 = 4
+pub const R_OPEN_FILE: i32 = 5
+pub const R_PRINTSCREEN: i32 = 6
+
+// Timer della finestra principale
+const TM_PREWARM: u64 = 1
+const TM_TRIM: u64 = 2
+const TM_UPDATE: u64 = 3
+const TM_CLEANUP: u64 = 4
+const TM_CLICK: u64 = 5
+const TM_COUNT: u64 = 6
+const TM_START: u64 = 7
+const TM_TIP: u64 = 8
+const TM_UNLOAD: u64 = 9
+pub const TM_AREAS: u64 = 10
+
+pub const WM_TRAY: u32 = 0x8001
+pub const WM_DONE: u32 = 0x8002
+/// Avanzamento dello scaricamento dei modelli (percento; 1000: prova in corso).
+pub const WM_STEP: u32 = 0x8003
+/// Altezza raggiunta dalla cattura a scorrimento.
+pub const WM_HEIGHT: u32 = 0x8004
+/// Un messaggio arrivato mentre lo stato era occupato, da rielaborare.
+const WM_LATER: u32 = 0xA000
+
+pub struct App {
+    cfg: Config = Config {}, pal: Palette = Palette {}, id: u64 = 0, main: u64 = 0, icon: u64 = 0, small_icon: u64 = 0, restarted: u32 = 0,
+    cache: Cache = Cache {}, engine: u64 = 0, stop_event: u64 = 0, mta: u64 = 0, progress: u64 = 0, progress_height: i32 = 0,
+    area_round: i64 = 0, area_left: i32 = 0, area_from: f64 = 0.0, area_pause: i32 = 300, area_found: Vec<ScrollArea> = [], area_refs: Vec<ScrollArea> = [], update: Vec<str> = [], todo: Vec<Todo> = [], hotkeys: Vec<i32> = [], listed: Vec<u64> = [],
+    balloon: i32 = 0, tip: u64 = 0, tip_text: str = "", quitting: bool = false,
+    // cattura in corso
+    overlay: Vec<Overlay> = [], capturing: bool = false, mode: i32 = 0, arg: str = "", ocr: bool = false, title_window: u64 = 0,
+    monitors: Vec<Rect> = [], countdown: u64 = 0, count_end: f64 = 0.0, wave: u64 = 0,
+    editors: Vec<Editor> = [], popup: Vec<Popup> = [], dialog: Vec<Popup> = [], clip: Vec<Item> = [], leaving: bool = false,
+    hist: Vec<Hist> = [], hist_closed: f64 = -10000.0, prefs: Vec<Prefs> = [], window: u64 = 0, window_ui: Ui = Ui {},
+    deliveries: Vec<Delivery> = [], saves: Vec<Saving> = [], next_id: i64 = 1,
+}
+
+// ---- lavoro fuori dal thread dell'interfaccia --------------------------------------------------
+
+pub const J_SAVE: i32 = 1
+pub const J_CLEANUP: i32 = 2
+pub const J_THUMBS: i32 = 3
+pub const J_IMPORT: i32 = 4
+pub const J_OCR: i32 = 5
+pub const J_MODELS: i32 = 6
+pub const J_UNLOAD: i32 = 7
+pub const J_UPDATE: i32 = 8
+pub const J_INSTALL: i32 = 9
+pub const J_AREAS: i32 = 10
+pub const J_SCROLL: i32 = 11
+
+/// Un lavoro per un altro thread: chi lo riceve è il solo a usarlo, e lo rimanda indietro col risultato.
+pub struct Job {
+    kind: i32 = 0, hwnd: u64 = 0, who: i64 = 0, ok: bool = false, text: str = "", list: Vec<str> = [], img: Bmp = Bmp {}, background: Bmp = Bmp {},
+    items: Vec<Item> = [], imgs: Vec<Bmp> = [], times: Vec<u64> = [], n: i32 = 0, m: i32 = 0, project: bool = false, lang: str = "", ms: f64 = 0.0,
+    words: Vec<Vec<Word>> = [], cfg: Config = Config {}, engine: u64 = 0, other: i64 = 0, stop: u64 = 0, w: i32 = 0, h: i32 = 0,
+    areas: Vec<ScrollArea> = [], windows: Vec<WindowInfo> = [], zone: Rect = Rect {}, target: u64 = 0, area: ScrollArea = ScrollArea {},
+}
+pub fn start_job(move j: Job) -> bool needs { Win } {
+    let id = std.hot.box_new_shared<Job>(move j)
+    let h = Win.create_thread(0, 0, Win.worker(), id, 0, 0)
+    if h == 0 { return false }
+    let _ = Win.close_handle(h)
+    true
+}
+@c_fn("snap_worker") pub fn worker(id: u64) -> u32 {
+    provide { std.Unsafe, Win, Gp, Com, Disk, Sys } {
+        if std.hot.try_box_take<Job>(id) is .Some(got) {
+            let j = move got
+            let from = now_ms()
+            run_job(mut j)
+            j.ms = now_ms() - from
+            let h = j.hwnd
+            let _ = std.hot.try_box_put<Job>(id, move j)
+            // Se la finestra non c'è più il risultato si butta
+            if Win.post_message(h, WM_DONE, id, 0) == 0 { std.hot.box_drop<Job>(id) }
+        }
+    }
+    0
+}
+fn run_job(mut j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    match j.kind {
+        J_SAVE => {
+            let data = if j.project { encode_project(j.img, j.background, j.items, j.n) } else { encode_image(j.img, normalize_format(extension(j.text).replace(".", "")), j.n) }
+            j.img.free()
+            j.background.free()
+            free_images(j.items)
+            if data is .Some(d) {
+                let _ = make_dirs(parent_of(j.text))
+                j.ok = replace_file(j.text, d)
+            }
+        }
+        J_CLEANUP => j.n = run_cleanup(load_config())
+        J_THUMBS => { for f in j.list { j.imgs.push(make_thumb(f, j.n, j.m)) } }
+        J_OCR => {
+            let r = recognize(j.img, j.cfg, j.engine)
+            j.img.free()
+            j.text = r.error.clone()
+            j.words = std.mem.take(mut r.lines)
+        }
+        J_MODELS => run_models(mut j)
+        J_UNLOAD => unload_engine(j.engine)
+        J_UPDATE => run_update_check(mut j)
+        J_INSTALL => run_install(mut j)
+        J_AREAS => run_areas(mut j)
+        J_SCROLL => run_scroll(mut j)
+        J_IMPORT => {
+            let done: Vec<str> = []
+            let bad: Vec<str> = []
+            for f in j.list { if import_file(f, j.text) is .Some(p) { done.push(p) } else { bad.push(f.clone()) } }
+            j.list = done
+            j.text = join_list(bad, "\n")
+        }
+        _ => {}
+    }
+}
+
+// ---- finestre e messaggi -----------------------------------------------------------------------
+
+@c_fn("snap_wndproc") pub fn wndproc(h: u64, m0: u32, w: u64, l: i64) -> i64 {
+    provide { std.Unsafe, Win, Gp, Com, Disk, Sys } {
+        let id = Win.get_window_ptr(h, -21).to_u64()
+        if id == 0 { return Win.def_proc(h, m0, w, l) }
+        let m = if m0 >= WM_LATER && m0 < 0xB000 { m0 - WM_LATER } else { m0 }
+        if std.hot.try_box_take<App>(id) is .Some(got) {
+            let a = move got
+            let done = a.handle(h, m, w, l)
+            let quit = a.quitting
+            let todos = std.mem.take(mut a.todo)
+            let _ = std.hot.try_box_put<App>(id, move a)
+            run_todos(id, move todos)
+            if quit { Win.quit(0) }
+            return if done is .Some(v) { v } else if m0 != m { 0 } else { Win.def_proc(h, m, w, l) }
+        }
+        // Messaggio annidato: lo stato è in mano a chi ha causato questo messaggio. Ciò che conta si rimanda a dopo.
+        match m0 {
+            0x0F => {
+                let p = PAINT {}
+                let _ = Win.begin_paint(h, mut p)
+                let _ = Win.end_paint(h, p)
+                let _ = Win.post_message(h, WM_LATER + m0, 0, 0)
+                0
+            }
+            0x14 => 1
+            0x05 | 0x06 | 0x10 | 0x111 | 0x113 | 0x1F => {
+                let _ = Win.post_message(h, WM_LATER + m0, w, l)
+                0
+            }
+            _ => if m0 >= 0x8000 && m0 < 0xB000 {
+                let _ = Win.post_message(h, m0, w, l)
+                0
+            } else { Win.def_proc(h, m0, w, l) }
+        }
+    }
+}
+/// Esegue menu e domande senza tenere lo stato, e riporta ogni risposta all'app.
+fn run_todos(id: u64, move first: Vec<Todo>) needs { Win, Gp, Com, Disk, Sys } {
+    let list = move first
+    while !list.is_empty() {
+        let more: Vec<Todo> = []
+        for td in list {
+            let r = run_todo(td)
+            if std.hot.try_box_take<App>(id) is .Some(got) {
+                let a = move got
+                a.reply(r)
+                for x in std.mem.take(mut a.todo) { more.push(x.dup()) }
+                let quit = a.quitting
+                let _ = std.hot.try_box_put<App>(id, move a)
+                if quit { Win.quit(0) }
+            }
+        }
+        list = more
+    }
+}
+pub fn Todo.dup(t: Todo) -> Todo {
+    Todo { kind: t.kind, tag: t.tag, who: t.who, owner: t.owner, text: t.text.clone(), title: t.title.clone(), flags: t.flags, items: t.items.clone(), at: t.at, color: t.color, files: t.files.clone() }
+}
+pub fn App.ask(mut a: App, tag: i32, who: i64, owner: u64, text: str, flags: u32) { a.todo.push(Todo { kind: M_ASK, tag, who, owner, text: text.clone(), flags }) }
+pub fn App.new_id(mut a: App) -> i64 {
+    a.next_id += 1
+    a.next_id
+}
+fn App.timer(a: App, id: u64, ms: u32) needs { Win } { let _ = Win.set_timer(a.main, id, ms, 0) }
+fn App.stop(a: App, id: u64) needs { Win } { let _ = Win.kill_timer(a.main, id) }
+
+pub fn App.handle(mut a: App, h: u64, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    if h == a.main { return a.main_msg(m, w, l) }
+    if !a.overlay.is_empty() && a.overlay[0].h == h {
+        let r = a.overlay[0].msg(m, w, l)
+        if a.overlay[0].done != 0 { a.overlay_done() }
+        return r
+    }
+    if !a.popup.is_empty() && a.popup[0].h == h { return a.popup_msg(m, w, l) }
+    if !a.dialog.is_empty() && a.dialog[0].h == h { return a.dialog_msg(m, w, l) }
+    if !a.editors.is_empty() && a.editor_of(h).is_some() { return a.ed_msg(h, m, w, l) }
+    if !a.hist.is_empty() && (a.hist[0].h == h || a.hist[0].list == h) { return a.hist_msg(h, m, w, l) }
+    if !a.prefs.is_empty() && a.prefs[0].page == h { return a.prefs_msg(m, w, l) }
+    if h == a.window && h != 0 { return a.window_msg(m, w, l) }
+    if h == a.progress && h != 0 { return a.progress_msg(m) }
+    if h == a.countdown { return a.countdown_msg(m, w) }
+    if h == a.tip { return a.tip_msg(m) }
+    .None
+}
+fn App.main_msg(mut a: App, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    if m == a.restarted && m != 0 {
+        // Esplora file è ripartito: l'icona va rimessa
+        a.tray(0, "", "", false)
+        return .Some(0)
+    }
+    match m {
+        WM_TRAY => a.tray_msg((l & 0xFFFF).to_u32())
+        WM_DONE => { if std.hot.try_box_into_inner<Job>(w) is .Some(j) { a.job_done(move j) } }
+        WM_STEP => a.models_step(w.to_i32())
+        WM_HEIGHT => a.scroll_height(w.to_i32())
+        0x312 => a.execute(w.to_i32(), "")
+        0x113 => a.on_timer(w)
+        0x4A => {
+            let args = copied_args(l.to_u64())
+            a.handle_args(args)
+            return .Some(1)
+        }
+        0x1A | 0x31A | 0x320 => {
+            let p = resolve_theme(a.cfg.s.theme)
+            if p != a.pal { a.pal = p }
+            return .None
+        }
+        0x10 | 0x16 => a.execute(C_EXIT, "")
+        _ => return .None
+    }
+    .Some(0)
+}
+fn App.on_timer(mut a: App, id: u64) needs { Win, Gp, Com, Disk, Sys } {
+    match id {
+        TM_PREWARM => {
+            a.stop(id)
+            a.prewarm()
+        }
+        TM_TRIM => {
+            a.stop(id)
+            a.trim()
+        }
+        TM_AREAS => {
+            a.stop(id)
+            a.search_areas()
+        }
+        TM_UNLOAD => {
+            a.stop(id)
+            let _ = start_job(Job { kind: J_UNLOAD, hwnd: a.main, engine: a.engine })
+        }
+        TM_UPDATE => {
+            a.stop(id)
+            a.check_updates(false)
+        }
+        TM_CLEANUP => {
+            a.timer(TM_CLEANUP, 6 * 3600 * 1000)
+            a.start_cleanup()
+        }
+        TM_CLICK => {
+            a.stop(id)
+            a.execute(C_HISTORY, "")
+        }
+        TM_COUNT => a.count_tick()
+        TM_START => {
+            a.stop(id)
+            a.begin_capture()
+        }
+        TM_TIP => {
+            a.stop(id)
+            a.show_tip()
+        }
+        _ => a.stop(id)
+    }
+}
+fn App.start_cleanup(a: App) needs { Win, Gp, Com, Disk, Sys } { let _ = start_job(Job { kind: J_CLEANUP, hwnd: a.main }) }
+fn App.job_done(mut a: App, move j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    match j.kind {
+        J_SAVE => a.save_done(j)
+        J_THUMBS => a.hist_thumbs_done(j)
+        J_IMPORT => a.hist_import_done(j)
+        J_OCR => a.ocr_done(move j)
+        J_MODELS => a.models_done(move j)
+        J_UPDATE => a.update_checked(move j)
+        J_INSTALL => a.update_installed(move j)
+        J_AREAS => a.areas_done(move j)
+        J_SCROLL => a.scroll_done(move j)
+        J_UNLOAD => a.trim_soon()
+        J_CLEANUP => if j.n > 0 { log_info("Pulizia automatica: ${j.n} catture nel Cestino") }
+        _ => {}
+    }
+}
+
+// ---- suggerimenti -------------------------------------------------------------------------------
+
+/// Cambia il suggerimento da mostrare fra mezzo secondo; vuoto: lo toglie.
+pub fn App.hint(mut a: App, text: str) needs { Win, Gp, Com, Disk, Sys } {
+    if text == a.tip_text { return }
+    a.tip_text = text.clone()
+    a.hide_tip()
+    if text.is_empty() { a.stop(TM_TIP) } else { a.timer(TM_TIP, 500) }
+}
+fn App.hide_tip(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.tip != 0 {
+        let _ = Win.destroy_window(a.tip)
+        a.tip = 0
+    }
+}
+fn App.show_tip(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.tip_text.is_empty() || a.tip != 0 { return }
+    let p = cursor_position()
+    let h = make_window("", 0x80000000, 0x080800A8, rect(p.x, p.y, 10, 10), 0, a.id)
+    let u = Ui.new(h, a.pal)
+    let (w, ht) = u.measure(a.tip_text, 0, u.u(360))
+    let area = work_area_at(p)
+    let r = rect(imin(p.x, area.right() - w - u.u(18)), p.y + u.u(20), w + u.u(18), ht + u.u(12))
+    if r.bottom() > area.bottom() { r.y = p.y - r.h - u.u(6) }
+    u.free()
+    a.tip = h
+    let _ = Win.dwm_set(h, 33, [3], 4)
+    let _ = Win.set_layered(h, 0, 255, 2)
+    let _ = Win.set_window_pos(h, -1, r.x, r.y, r.w, r.h, 0x50)
+}
+fn App.tip_msg(mut a: App, m: u32) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    if m == 0x84 { return .Some(-1) }
+    if m != 0x0F { return .None }
+    let p = PAINT {}
+    let dc = Win.begin_paint(a.tip, mut p)
+    let u = Ui.new(a.tip, a.pal)
+    let g = u.begin(a.pal.surface)
+    let c = u.client()
+    g.frame(a.pal.border, rect(0, 0, c.w - 1, c.h - 1))
+    let _ = Gp.g_flush(g.h, 1)
+    u.text(a.tip_text, c.inflate(0 - u.u(9), 0 - u.u(6)), a.pal.text, F_NORMAL, 0, true)
+    u.show(dc, c)
+    g.free()
+    u.free()
+    let _ = Win.end_paint(a.tip, p)
+    .Some(0)
+}
+
+// ---- area di notifica ---------------------------------------------------------------------------
+
+fn put_text(mut d: Vec<u8>, at: u64, max: u64, s: str) {
+    let w = utf16(s)
+    for i in 0..std.num.min(w.len(), max - 1) {
+        d[at + i * 2] = (w[i] & 255).to_u8()
+        d[at + i * 2 + 1] = (w[i] >> 8).to_u8()
+    }
+}
+fn put_le(mut d: Vec<u8>, at: u64, n: u64, v: u64) { for i in 0..n { d[at + i] = ((v >> (i * 8)) & 255).to_u8() } }
+/// cmd: 0 aggiunge, 1 cambia (qui: mostra un fumetto), 2 toglie.
+pub fn App.tray(a: App, cmd: u32, title: str, text: str, error: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let d: Vec<u8> = Vec.filled(976, 0)
+    put_le(mut d, 0, 4, 976)
+    put_le(mut d, 8, 8, a.main)
+    put_le(mut d, 16, 4, 1)
+    put_le(mut d, 20, 4, if cmd == 1 { 0x10 } else { 7 })
+    put_le(mut d, 24, 4, WM_TRAY.to_u64())
+    put_le(mut d, 32, 8, a.small_icon)
+    put_text(mut d, 40, 128, "SnapBlood")
+    if cmd == 1 {
+        put_text(mut d, 304, 256, text)
+        put_text(mut d, 820, 64, title)
+        put_le(mut d, 948, 4, if error { 3 } else { 1 })
+    }
+    let _ = Win.notify(cmd, d)
+}
+pub const BALLOON_UPDATE: i32 = 1
+pub fn App.balloon(mut a: App, title: str, text: str, error: bool) needs { Win, Gp, Com, Disk, Sys } {
+    a.balloon = 0
+    a.tray(1, title, text, error)
+}
+fn App.tray_msg(mut a: App, m: u32) needs { Win, Gp, Com, Disk, Sys } {
+    match m {
+        // Il clic singolo apre lo storico: aspetta il tempo del doppio clic, altrimenti si aprirebbe anche con quello
+        0x202 => a.timer(TM_CLICK, Win.double_click_time())
+        0x203 => {
+            a.stop(TM_CLICK)
+            match a.cfg.s.tray_double_click {
+                "Region" => a.execute(C_REGION, "")
+                "Settings" => a.execute(C_SETTINGS, "")
+                "OpenFolder" => a.execute(C_FOLDER, "")
+                _ => {}
+            }
+            // Il rilascio del secondo clic non deve far ripartire l'attesa
+            a.balloon = a.balloon
+        }
+        0x205 => a.todo.push(a.tray_menu())
+        0x405 => a.balloon_click()
+        _ => {}
+    }
+}
+fn App.balloon_click(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let what = a.balloon
+    a.balloon = 0
+    if what == BALLOON_UPDATE { a.install_update(false) }
+}
+/// I modelli di lettura restano caricati per 90 secondi dall'ultimo uso.
+pub fn App.keep_engine(a: App) needs { Win } { a.timer(TM_UNLOAD, 90000) }
+fn App.tray_menu(mut a: App) -> Todo needs { Win, Gp, Com, Disk, Sys } {
+    let s = a.cfg.s
+    let mon: Vec<MenuItem> = [menu_item(C_MONITOR, t("tray.monitorUnderMouse")), menu_item(C_MONITOR + 1, t("tray.monitorAll"))]
+    let screens = screens()
+    if screens.len() >= 2 {
+        mon.push(menu_sep())
+        for i in 0..screens.len() {
+            let n = i + 1
+            let r = screens[i]
+            mon.push(menu_item(C_MONITOR + 2 + i.to_i32(), tf("tray.monitorN", ["$n", "${r.w}", "${r.h}"])))
+        }
+    }
+    let wins: Vec<MenuItem> = []
+    let handles: Vec<u64> = []
+    for w in windows_now(virtual_screen()) {
+        if w.title.is_empty() || handles.len() >= 25 { continue }
+        wins.push(menu_item(C_LISTED + handles.len().to_i32(), cut_text(w.title, 60).replace("&", "&&")))
+        handles.push(w.h)
+    }
+    if wins.is_empty() { wins.push(MenuItem { text: "—", off: true }) }
+    let items: Vec<MenuItem> = [
+        menu_key(C_REGION, t("tray.region"), shown_hotkey(s.hotkey_region)),
+        // L'OCR subito dopo la regione: è una delle funzioni più usate
+        menu_key(C_TEXT, t("tray.text"), shown_hotkey(s.hotkey_ocr)),
+        menu_key(C_SCROLL, t("tray.scroll"), shown_hotkey(s.hotkey_scroll)),
+        menu_key(C_LAST, t("tray.lastRegion"), shown_hotkey(s.hotkey_last_region)),
+        menu_key(C_WINDOW, t("tray.window"), if s.window_hotkey_interactive { shown_hotkey(s.hotkey_window) } else { "" }),
+        MenuItem { text: t("tray.fullScreen"), sub: mon }, MenuItem { text: t("tray.windowList"), sub: wins }, menu_sep(),
+        menu_item(C_HISTORY, t("tray.history")), menu_item(C_OPEN, t("tray.openFile")), menu_item(C_CLIPBOARD, t("tray.openClipboard")),
+        menu_item(C_FOLDER, t("tray.openFolder")), menu_sep(),
+        menu_item(C_SETTINGS, t("tray.settings")), menu_item(C_ABOUT, t("tray.about")), menu_item(C_EXIT, t("tray.exit")),
+    ]
+    a.listed = handles
+    Todo { kind: M_MENU, tag: R_TRAY, owner: a.main, items, flags: 0x28 }
+}
+/// Il testo accorciato a `max` caratteri, con i puntini se non ci sta.
+pub fn cut_text(s: str, max: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if n == max { return "$out…" }
+        out = "$out${char_text(c)}"
+        n += 1
+    }
+    out
+}
+
+// ---- scorciatoie --------------------------------------------------------------------------------
+
+pub fn App.clear_hotkeys(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    for id in a.hotkeys { let _ = Win.unregister_hotkey(a.main, id) }
+    a.hotkeys = []
+}
+/// Registra di nuovo tutte le scorciatoie; restituisce quelle occupate da altri programmi.
+pub fn App.register_hotkeys(mut a: App) -> Vec<str> needs { Win, Gp, Com, Disk, Sys } {
+    a.clear_hotkeys()
+    let s = a.cfg.s
+    let list: Vec<(str, i32)> = [
+        (s.hotkey_region.clone(), C_REGION), (s.hotkey_window.clone(), if s.window_hotkey_interactive { C_WINDOW } else { C_ACTIVE }),
+        (s.hotkey_full_screen.clone(), C_FULL), (s.hotkey_last_region.clone(), C_LAST), (s.hotkey_ocr.clone(), C_TEXT), (s.hotkey_scroll.clone(), C_SCROLL),
+    ]
+    let failed: Vec<str> = []
+    for e in list {
+        let k = parse_hotkey(e.0)
+        if k.key == 0 { continue }
+        let mods = (if k.alt { 1u32 } else { 0 }) | (if k.ctrl { 2 } else { 0 }) | (if k.shift { 4 } else { 0 }) | (if k.win { 8 } else { 0 }) | 0x4000
+        if Win.register_hotkey(a.main, e.1, mods, k.key.to_u32()) != 0 { a.hotkeys.push(e.1) } else { failed.push(k.display()) }
+    }
+    if !failed.is_empty() { log_warn("Hotkey non registrate: ${join_list(failed, ", ")}") }
+    failed
+}
+pub fn join_list(v: [str], sep: str) -> str {
+    let out = ""
+    for i in 0..v.len { out = if i == 0 { v[i].clone() } else { "$out$sep${v[i]}" } }
+    out
+}
+
+// ---- comandi ------------------------------------------------------------------------------------
+
+pub fn is_openable(path: str) -> bool needs { Disk } { is_image_file(path) && file_exists(path) }
+
+pub fn App.handle_args(mut a: App, args: [str]) needs { Win, Gp, Com, Disk, Sys } {
+    let i: u64 = 0
+    while i < args.len {
+        let next = if i + 1 < args.len && !args[i + 1].starts_with("--") { args[i + 1].clone() } else { "" }
+        match lower(args[i]) {
+            "--autostart" => {}
+            "--region" => a.execute(C_REGION, "")
+            "--window" => a.execute(C_WINDOW, "")
+            "--activewindow" => a.execute(C_ACTIVE, "")
+            "--last" => a.execute(C_LAST, "")
+            "--scroll" => a.execute(C_SCROLL, "")
+            "--ocr" => a.execute(C_TEXT, "")
+            "--fullscreen" => a.execute(C_FULL, "")
+            "--monitor" => {
+                if !next.is_empty() { i += 1 }
+                a.execute(C_FULL, next)
+            }
+            "--file" => {
+                if !next.is_empty() { i += 1 }
+                if next.is_empty() || is_openable(next) { a.execute(C_OPEN, next) } else { log_warn("--file ignorato: non è un'immagine esistente: $next") }
+            }
+            "--clipboard" => a.execute(C_CLIPBOARD, "")
+            "--settings" => a.execute(C_SETTINGS, "")
+            "--history" => a.execute(C_HISTORY, "")
+            "--exit" => a.execute(C_EXIT, "")
+            _ => if is_openable(args[i]) { a.execute(C_OPEN, args[i]) } else { log_warn("Argomento sconosciuto: ${args[i]}") }
+        }
+        i += 1
+    }
+}
+fn command_name(c: i32) -> str {
+    match c {
+        C_REGION => "CaptureRegion", C_WINDOW => "CaptureWindow", C_ACTIVE => "CaptureActiveWindow", C_FULL => "CaptureFullScreen", C_LAST => "CaptureLastRegion",
+        C_TEXT => "CaptureText", C_SCROLL => "CaptureScroll", C_OPEN => "OpenFile", C_CLIPBOARD => "OpenClipboard", C_FOLDER => "OpenFolder", C_HISTORY => "History",
+        C_SETTINGS => "Settings", C_ABOUT => "About", C_EXIT => "Exit", _ => "CaptureListedWindow",
+    }
+}
+pub fn App.execute(mut a: App, c: i32, arg: str) needs { Win, Gp, Com, Disk, Sys } {
+    log_info("Comando ${command_name(c)} $arg")
+    match c {
+        C_REGION | C_WINDOW | C_ACTIVE | C_FULL | C_LAST | C_SCROLL => a.capture(c, arg, false)
+        C_TEXT => a.capture(C_REGION, "", true)
+        C_FOLDER => {
+            let f = a.cfg.output()
+            let _ = make_dirs(f)
+            open_folder(f)
+        }
+        C_OPEN => if arg.is_empty() { a.todo.push(Todo { kind: M_OPEN, tag: R_OPEN_FILE, text: OPEN_FILTER }) } else { a.open_file(arg) }
+        C_CLIPBOARD => if clipboard_image(a.main) is .Some(b) { a.open_editor(b, "", "", [], 1) } else { a.balloon("SnapBlood", t("clipboard.noImage"), false) }
+        C_HISTORY => a.show_history("")
+        C_SETTINGS => a.show_settings()
+        C_ABOUT => a.ask(0, 0, 0, tf("about.text", [VERSION]), ASK_INFO)
+        C_EXIT => a.exit()
+        _ => {}
+    }
+}
+pub const OPEN_FILTER: str = "Immagini|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff|Tutti i file|*.*"
+pub const SAVE_FILTER: str = "PNG|*.png|JPEG|*.jpg|BMP|*.bmp|GIF|*.gif|TIFF|*.tiff|PDF|*.pdf"
+
+pub fn App.exit(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    // Gli editor aperti si salvano e si chiudono; l'ultimo che si chiude fa uscire
+    if !a.editors.is_empty() {
+        a.leaving = true
+        let n = a.editors.len()
+        for k in 0..n {
+            let i = n - 1 - k
+            if i < a.editors.len() && a.editors[i].closing == 0 { a.ed_close(i) }
+        }
+        return
+    }
+    if a.quitting { return }
+    a.close_history()
+    a.close_window(false)
+    a.clear_hotkeys()
+    a.tray(2, "", "", false)
+    a.quitting = true
+}
+fn App.open_file(mut a: App, path: str) needs { Win, Gp, Com, Disk, Sys } {
+    if read_file(path) is .Some(d) {
+        // Un PNG salvato dall'editor contiene anche gli oggetti: si riaprono modificabili
+        if read_project(d) is .Some(p) {
+            a.open_editor(p.background, file_stem(path), path, p.items, p.step_start)
+            return
+        }
+        if load_image(d) is .Some(b) {
+            a.open_editor(b, file_stem(path), path, [], 1)
+            return
+        }
+    }
+    log_error("Comando fallito: OpenFile $path")
+    a.balloon("SnapBlood", file_name(path), true)
+}
+fn App.reply(mut a: App, r: Reply) needs { Win, Gp, Com, Disk, Sys } {
+    match r.tag {
+        R_TRAY => if r.code >= C_LISTED {
+            let i = (r.code - C_LISTED).to_u64()
+            if i < a.listed.len() {
+                let _ = Win.set_foreground(a.listed[i])
+                if !a.capturing {
+                    a.capturing = true
+                    a.mode = C_ACTIVE
+                    a.arg = ""
+                    a.ocr = false
+                    a.timer(TM_START, 350)
+                }
+            }
+        } else if r.code >= C_MONITOR {
+            let n = r.code - C_MONITOR
+            a.execute(C_FULL, if n == 0 { "mouse" } else if n == 1 { "all" } else { "${n - 1}" })
+        } else if r.code != 0 { a.execute(r.code, "") }
+        R_PICK => a.picked(r.who, r.code)
+        R_OVERWRITE => a.overwrite(r.who, r.code == YES)
+        R_SAVE_AS => a.save_named(r.who, r.text)
+        R_OPEN_FILE => if r.code != 0 { a.open_file(r.text) }
+        R_BORDER | R_DELETE_DAYS => a.dialog_reply(r)
+        R_PRINTSCREEN => if r.code == YES { a.release_print_screen() }
+        R_HIST_MENU | R_HIST_DELETE | R_HIST_DRAG | R_HIST_SLIDE => a.hist_reply(r)
+        _ => if r.tag >= R_PREFS_FOLDER && r.tag < R_ED_PROP { a.prefs_reply(r) } else if r.tag >= R_ED_MENU { a.ed_reply(r) }
+    }
+}
+
+/// Al primo avvio propone di togliere il tasto Stamp allo Strumento di cattura di Windows 11.
+const KEYBOARD_KEY: str = "Control Panel\\Keyboard"
+fn App.offer_print_screen(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let s = a.cfg.s
+    if s.asked_print_screen_key { return }
+    let used = false
+    for k in [s.hotkey_region.clone(), s.hotkey_window.clone(), s.hotkey_full_screen.clone(), s.hotkey_last_region.clone(), s.hotkey_ocr.clone(), s.hotkey_scroll.clone()] { if parse_hotkey(k).key == 0x2C { used = true } }
+    if !used || (reg_dword(KEYBOARD_KEY, "PrintScreenKeyForSnippingEnabled") ?? 1) == 0 { return }
+    a.cfg.s.asked_print_screen_key = true
+    a.cfg.save()
+    a.ask(R_PRINTSCREEN, 0, 0, t(if is_store() { "printScreen.questionStore" } else { "printScreen.question" }), ASK_YESNO)
+}
+fn App.release_print_screen(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if is_store() {
+        open_windows_settings("easeofaccess-keyboard")
+        return
+    }
+    if reg_set_dword(KEYBOARD_KEY, "PrintScreenKeyForSnippingEnabled", 0) { a.ask(0, 0, 0, t("printScreen.done"), ASK_INFO) }
+}
+
+const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+pub fn autostart_on() -> bool needs { Win, Gp, Com, Disk, Sys } { reg_text(RUN_KEY, "SnapBlood").is_some() }
+pub fn set_autostart(on: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if on { let _ = reg_set_text(RUN_KEY, "SnapBlood", "\"${exe_path()}\" --autostart") } else { reg_remove(RUN_KEY, "SnapBlood") }
+}
+
+/// Poco dopo l'avvio esegue una volta, senza mostrare nulla, cattura e overlay: la prima cattura vera non paga il caricamento iniziale.
+fn App.prewarm(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let from = now_ms()
+    let area = rect(0, 0, 64, 64)
+    let o = Overlay.new(grab_screen(area), area, windows_now(virtual_screen()), grab_cursor(), false, true, true, false, false)
+    o.prewarm()
+    o.free()
+    log_info("Pre-riscaldamento in ${iround((now_ms() - from).to_f32())} ms")
+    a.timer(TM_TRIM, 4000)
+}
+fn App.trim(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.busy_windows() { return }
+    a.cache.clear_blurs()
+    let _ = Win.trim_working_set(Win.current_process(), -1, -1)
+}
+fn App.busy_windows(a: App) -> bool { !a.overlay.is_empty() || !a.deliveries.is_empty() || !a.editors.is_empty() || !a.hist.is_empty() || !a.prefs.is_empty() }
+
+pub fn App.cleanup_soon(a: App, ms: u32) needs { Win } { a.timer(TM_CLEANUP, ms) }
+pub fn App.trim_soon(a: App) needs { Win } { a.timer(TM_TRIM, 4000) }
+
+// ---- avvio --------------------------------------------------------------------------------------
+
+/// Gli argomenti della riga di comando, senza il nome del programma; i percorsi relativi diventano assoluti.
+fn command_args() -> Vec<str> needs { Win, Gp, Com, Disk, Sys } {
+    let n: i32 = 0
+    let p = Win.split_command_line(Win.command_line(), mut n)
+    let out: Vec<str> = []
+    for i in 1..imax(1, n).to_u64() {
+        let q: u64 = 0
+        let _ = Win.peek64(mut q, p + i * 8, 8)
+        let s = str_at(q)
+        out.push(if !s.starts_with("--") && file_exists(s) { full_path(s) } else { s })
+    }
+    let _ = Win.local_free(p)
+    out
+}
+/// Gli argomenti arrivati da un'altra istanza: al massimo 64 KB e 32 voci.
+fn copied_args(l: u64) -> Vec<str> needs { Win } {
+    let kind: u64 = 0
+    let size: u64 = 0
+    let p: u64 = 0
+    let _ = Win.peek64(mut kind, l, 8)
+    let _ = Win.peek64(mut size, l + 8, 8)
+    let _ = Win.peek64(mut p, l + 16, 8)
+    size = size & 0xFFFFFFFF
+    let out: Vec<str> = []
+    if kind != 0x53425F31 || size > 65536 || p == 0 { return out }
+    let d: Vec<u8> = Vec.filled(size, 0)
+    let _ = Win.peek8(mut d, p, size)
+    for x in (std.text.from_utf8_slice(d.view_of()) ?? "").split("\n") { if !x.is_empty() && out.len() < 32 { out.push(x.clone()) } }
+    out
+}
+fn forward(args: [str]) needs { Win, Gp, Com, Disk, Sys } {
+    if args.len == 0 { return }
+    let h: u64 = 0
+    // L'altra istanza può essere appena partita: le si dà il tempo di creare la finestra
+    for _i in 0..60u32 {
+        h = Win.find_window(wide(MAIN_CLASS), 0)
+        if h != 0 { break }
+        Win.sleep(50)
+    }
+    if h == 0 { return }
+    let pid: u32 = 0
+    let _ = Win.get_window_pid(h, mut pid)
+    let _ = Win.allow_foreground(pid)
+    let text = join_list(args, "\n")
+    let p = Win.malloc(text.len() + 1)
+    let _ = Win.poke8(p, std.bytes.of_str(text), text.len())
+    let s = Win.malloc(24)
+    poke_ptrs(s, [0x53425F31, text.len(), p])
+    let _ = Win.send_message(h, 0x4A, 0, s.to_i64())
+    Win.free(s)
+    Win.free(p)
+}
+fn register_windows() needs { Win } {
+    let inst = Win.module(0)
+    for name in [MAIN_CLASS, APP_CLASS] {
+        // 8: doppio clic
+        let _ = Win.register_class(WndClass { style: 8, proc: Win.wndproc(), instance: inst, cursor: Win.load_cursor(0, 32512), icon: Win.load_image(inst, 1, 1, 32, 32, 0), name: Win.wcsdup(wide(name)) })
+    }
+}
+/// Gestisce i tasti prima che arrivino al campo di testo col fuoco; true: il tasto è stato usato.
+fn pre_key(id: u64, m: MSG) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let used = false
+    let todos: Vec<Todo> = []
+    if std.hot.try_box_take<App>(id) is .Some(got) {
+        let a = move got
+        used = a.field_key(m.hwnd, m.wparam.to_i32())
+        todos = std.mem.take(mut a.todo)
+        let _ = std.hot.try_box_put<App>(id, move a)
+    }
+    run_todos(id, move todos)
+    used
+}
+fn App.field_key(mut a: App, h: u64, k: i32) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    for i in 0..a.editors.len() { if a.editors[i].edit == h && h != 0 { return a.ed_box_key(i, k) } }
+    a.prefs_field_key(h, k)
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe, Win, Gp, Com, Disk, Sys } {
+        let from = now_ms()
+        let _ = Win.dpi_awareness(-4)
+        let args = command_args()
+        let leave = args.contains("--exit")
+        let _ = Win.create_mutex(0, 1, wide("Local\\SnapBlood.Instance"))
+        if Win.last_error() == 183 {
+            forward(args)
+            return 0
+        }
+        // --exit senza istanza attiva: non va avviato il programma solo per chiuderlo
+        if leave { return 0 }
+        let _ = Win.ole_initialize(0)
+        let _ = gdiplus_start()
+        // La scatola esiste da subito ma resta occupata fino alla fine dell'avvio: le finestre create qui la conoscono già
+        let id = std.hot.box_new<App>(App {})
+        let _ = std.hot.try_box_take<App>(id)
+        let a = App { cfg: load_config(), id, engine: std.hot.box_new_shared<Engine>(Engine {}) }
+        set_language(a.cfg.s.language)
+        a.pal = resolve_theme(a.cfg.s.theme)
+        dark_menus(a.pal.dark)
+        register_windows()
+        a.restarted = Win.register_message(wide("TaskbarCreated"))
+        a.main = Win.create_window(0, wide(MAIN_CLASS), wide("SnapBlood"), 0x80000000, 0, 0, 0, 0, 0, 0, Win.module(0), 0)
+        let small = Win.metrics(49)
+        a.icon = Win.load_image(Win.module(0), 1, 1, 32, 32, 0)
+        a.small_icon = Win.load_image(Win.module(0), 1, 1, small, small, 0)
+        if a.small_icon == 0 { a.small_icon = Win.load_image(0, 32512, 1, 0, 0, 0x8040) }
+        a.tray(0, "", "", false)
+        let failed = a.register_hotkeys()
+        if !failed.is_empty() { a.balloon("SnapBlood", tf("hotkey.failed", [join_list(failed, ", ")]), true) }
+        let quiet = args.is_empty() || args.contains("--autostart")
+        if quiet { a.timer(TM_PREWARM, 1500) }
+        a.timer(TM_CLEANUP, 60000)
+        if quiet && update_due(a.cfg) { a.timer(TM_UPDATE, 20000) }
+        let main = a.main
+        let path = a.cfg.path.clone()
+        if !args.contains("--autostart") { a.offer_print_screen() }
+        a.handle_args(args)
+        if !leave { a.offer_auto_delete() }
+        let todos = std.mem.take(mut a.todo)
+        let _ = std.hot.try_box_put<App>(id, move a)
+        let _ = Win.set_window_ptr(main, -21, id.to_i64())
+        log_info("Avviato in ${iround((now_ms() - from).to_f32())} ms (impostazioni: $path)")
+        run_todos(id, move todos)
+        let m = MSG {}
+        while Win.get_message(mut m, 0, 0, 0) > 0 {
+            if (m.message == 0x100 || m.message == 0x104) && pre_key(id, m) { continue }
+            let _ = Win.translate(m)
+            let _ = Win.dispatch(m)
+        }
+        log_info("Chiuso")
+        Win.exit_process(0)
+        0
+    }
+}

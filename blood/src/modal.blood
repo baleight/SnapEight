@@ -1,0 +1,212 @@
+/// Ciò che blocca in attesa dell'utente (menu, domande, finestre di Windows per file, colori e cartelle): si esegue
+/// fuori dallo stato dell'app, che nel frattempo continua a ricevere messaggi; il risultato torna come `Reply`.
+namespace snap
+
+pub struct MenuItem { id: i32 = 0, text: str = "", on: bool = false, off: bool = false, sep: bool = false, sub: Vec<MenuItem> = [] }
+pub fn menu_sep() -> MenuItem { MenuItem { sep: true } }
+pub fn menu_item(id: i32, text: str) -> MenuItem { MenuItem { id, text: text.clone() } }
+pub fn menu_key(id: i32, text: str, key: str) -> MenuItem { MenuItem { id, text: if key.is_empty() { text.clone() } else { "$text\t$key" } } }
+
+pub const M_MENU: i32 = 1
+pub const M_ASK: i32 = 2
+pub const M_SAVE: i32 = 3
+pub const M_OPEN: i32 = 4
+pub const M_COLOR: i32 = 5
+pub const M_FOLDER: i32 = 6
+pub const M_DRAG: i32 = 7
+/// La comparsa dello storico: da `at` all'altezza `color`.
+pub const M_SLIDE: i32 = 8
+
+pub struct Todo {
+    kind: i32, tag: i32 = 0, who: i64 = 0, owner: u64 = 0, text: str = "", title: str = "SnapBlood", flags: u32 = 0, items: Vec<MenuItem> = [],
+    at: Option<Point> = .None, color: u32 = 0, files: Vec<str> = [],
+}
+pub struct Reply { tag: i32, who: i64 = 0, code: i32 = 0, text: str = "", color: u32 = 0 }
+
+pub const ASK_INFO: u32 = 0x40
+pub const ASK_WARN: u32 = 0x30
+pub const ASK_ERROR: u32 = 0x10
+pub const ASK_YESNO: u32 = 0x24
+pub const YES: i32 = 6
+
+fn build_menu(items: [MenuItem]) -> u64 needs { Win } {
+    let m = Win.create_menu()
+    for i in items {
+        if i.sep { let _ = Win.append_menu(m, 0x800, 0, wide("")) } else if !i.sub.is_empty() { let _ = Win.append_menu(m, 0x10, build_menu(i.sub), wide(i.text)) } else {
+            let _ = Win.append_menu(m, (if i.on { 8u32 } else { 0 }) | (if i.off { 3 } else { 0 }), i.id.to_u64(), wide(i.text))
+        }
+    }
+    m
+}
+/// Menu e finestre di Windows scuri quando il tema è scuro (funzioni di uxtheme senza nome, usate anche da Esplora file).
+pub fn dark_menus(dark: bool) needs { Win, Com } {
+    let m = Win.load_library(wide("uxtheme.dll"), 0, 0x800)
+    if m == 0 { return }
+    let mode = Win.proc_ordinal(m, 135)
+    let flush = Win.proc_ordinal(m, 136)
+    if mode != 0 { let _ = Com.call0(mode, if dark { 2 } else { 3 }) }
+    if flush != 0 { let _ = Com.call0(flush, 0) }
+}
+
+const IID_DIALOG: (u32, u32, u32, u32) = (0x42F85136, 0x439CDB7E, 0x07E4F185, 0xC85F135D)
+const IID_ITEM: (u32, u32, u32, u32) = (0x43826D1E, 0x42EEE718, 0xE2A155BC, 0xFE7BC361)
+fn of4(g: (u32, u32, u32, u32)) -> Guid { guid(g.0, g.1, g.2, g.3) }
+fn poke_ptrs(p: u64, v: [u64]) needs { Win } {
+    let d: Vec<u32> = []
+    for x in v {
+        d.push((x & 0xFFFFFFFF).to_u32())
+        d.push((x >> 32).to_u32())
+    }
+    let _ = Win.poke32(p, d, d.len() * 4)
+}
+/// Il percorso di un IShellItem, che viene rilasciato.
+fn item_path(item: u64) -> str needs { Win, Com } {
+    let name: u64 = 0
+    let out = ""
+    if Com.call_p_out(method(item, 5), item, 0x80058000, mut name) == 0 {
+        out = str_at(name)
+        Win.co_free(name)
+    }
+    com_release(item)
+    out
+}
+/// Apri, Salva con nome o Scegli cartella. Filtri come "PNG|*.png|JPEG|*.jpg".
+fn file_dialog(td: Todo) -> str needs { Win, Com } {
+    let d: u64 = 0
+    let cls = if td.kind == M_SAVE { guid(0xC0B4E2F3, 0x4773BA21, 0x5E33BA8D, 0x8BEB46C9) } else { guid(0xDC1C5A9C, 0x4DDEE88A, 0xF860A1A5, 0xF7AE202A) }
+    if Win.co_create(cls, 0, 1, of4(IID_DIALOG), mut d) != 0 { return "" }
+    let keep: Vec<u64> = []
+    let options: u64 = 0
+    let _ = Com.call_out(method(d, 10), d, mut options)
+    options = (options & 0xFFFFFFFF) | 0x40 | (if td.kind == M_FOLDER { 0x20 } else { 0x800 }) | (if td.kind == M_SAVE { 2 } else { 0x1000 })
+    let _ = Com.call_i(method(d, 9), d, options.to_i32())
+    // M_OPEN con color = 1: si possono scegliere più file; i percorsi tornano separati da "|"
+    if td.kind == M_OPEN && td.color == 1 { let _ = Com.call_i(method(d, 9), d, options.to_i32() | 0x200) }
+    let parts: Vec<str> = []
+    for p in td.text.split("|") { if !p.is_empty() { parts.push(p.clone()) } }
+    if td.kind != M_FOLDER && parts.len() >= 2 {
+        let ptrs: Vec<u64> = []
+        for p in parts { ptrs.push(Win.wcsdup(wide(p))) }
+        let mem = Win.malloc(ptrs.len() * 8)
+        poke_ptrs(mem, ptrs)
+        let _ = Com.call_pp(method(d, 4), d, ptrs.len() / 2, mem)
+        let _ = Com.call_i(method(d, 5), d, td.flags.to_i32() + 1)
+        for p in ptrs { keep.push(p) }
+        keep.push(mem)
+        if td.kind == M_SAVE {
+            let ext = Win.wcsdup(wide(extension(parts[(td.flags.to_u64() * 2 + 1) % parts.len()]).replace(".", "")))
+            let _ = Com.call_p(method(d, 22), d, ext)
+            keep.push(ext)
+        }
+    }
+    // files[0]: cartella iniziale, files[1]: nome proposto
+    if td.files.len() > 0 && !td.files[0].is_empty() {
+        let item: u64 = 0
+        if Win.shell_item(wide(td.files[0]), 0, of4(IID_ITEM), mut item) == 0 {
+            let _ = Com.call_p(method(d, 12), d, item)
+            com_release(item)
+        }
+    }
+    if td.files.len() > 1 {
+        let n = Win.wcsdup(wide(td.files[1]))
+        let _ = Com.call_p(method(d, 15), d, n)
+        keep.push(n)
+    }
+    let out = ""
+    if Com.call_p(method(d, 3), d, td.owner) == 0 {
+        let item: u64 = 0
+        if td.kind == M_OPEN && td.color == 1 {
+            let list: u64 = 0
+            let n: u64 = 0
+            if Com.call_out(method(d, 27), d, mut list) == 0 && Com.call_out(method(list, 7), list, mut n) == 0 {
+                for i in 0..(n & 0xFFFFFFFF) {
+                    if Com.call_p_out(method(list, 8), list, i, mut item) == 0 { out = if out.is_empty() { item_path(item) } else { "$out|${item_path(item)}" } }
+                }
+            }
+            com_release(list)
+        } else if Com.call_out(method(d, 20), d, mut item) == 0 { out = item_path(item) }
+    }
+    com_release(d)
+    for p in keep { Win.free(p) }
+    out
+}
+fn pick_color(td: Todo) -> Option<u32> needs { Win } {
+    let custom = Win.malloc(64)
+    let whites: Vec<u32> = Vec.filled(16, 0xFFFFFF)
+    let _ = Win.poke32(custom, whites, 64)
+    let c = ChooseColor { owner: td.owner, color: colorref(td.color), custom }
+    let ok = Win.choose_color(mut c) != 0
+    Win.free(custom)
+    if ok { .Some(rgb(c.color & 255, (c.color >> 8) & 255, (c.color >> 16) & 255)) } else { .None }
+}
+pub fn run_todo(td: Todo) -> Reply needs { Win, Com } {
+    let out = Reply { tag: td.tag, who: td.who }
+    match td.kind {
+        M_MENU => {
+            let m = build_menu(td.items)
+            let p = td.at ?? cursor_position()
+            let _ = Win.set_foreground(td.owner)
+            // flags: allineamento (8 a destra, 0x20 in basso)
+            out.code = Win.track_menu(m, 0x182 | td.flags, p.x, p.y, 0, td.owner, 0)
+            let _ = Win.post_message(td.owner, 0, 0, 0)
+            let _ = Win.destroy_menu(m)
+        }
+        M_ASK => out.code = Win.message_box(td.owner, wide(td.text), wide(td.title), td.flags | 0x10000)
+        M_COLOR => {
+            if pick_color(td) is .Some(c) {
+                out.code = 1
+                out.color = c
+            }
+        }
+        M_SAVE | M_OPEN | M_FOLDER => {
+            out.text = file_dialog(td)
+            out.code = if out.text.is_empty() { 0 } else { 1 }
+        }
+        M_DRAG => drag_files(td.owner, td.files)
+        M_SLIDE => out.code = slide(td)
+        _ => {}
+    }
+    out
+}
+/// Trascina i file verso altri programmi (Esplora file, posta, documenti…).
+fn drag_files(h: u64, files: [str]) needs { Win, Com } {
+    let ids: Vec<u64> = []
+    for f in files {
+        let p: u64 = 0
+        if Win.parse_pidl(wide(f), 0, mut p, 0, 0) == 0 { ids.push(p) }
+    }
+    let list: u64 = 0
+    let obj: u64 = 0
+    if !ids.is_empty() && Win.items_from_pidls(ids.len().to_u32(), ids, mut list) == 0 {
+        // IShellItemArray::BindToHandler(BHID_DataObject, IDataObject)
+        let handler = guid(0xB8C0BD9F, 0x455CED24, 0x39D5E683, 0xC4E84F0C)
+        let data = guid(0x0000010E, 0, 0xC0, 0x46000000)
+        if Com.bind_handler(method(list, 3), list, 0, handler, data, mut obj) == 0 {
+            let effect: u32 = 0
+            let _ = Win.do_drag(h, obj, 0, 1, mut effect)
+            com_release(obj)
+        }
+        com_release(list)
+    }
+    for p in ids { Win.co_free(p) }
+}
+/// Un passo per ogni fotogramma dello schermo; l'orologio parte dal primo, così un avvio lento non fa saltare l'inizio.
+fn slide(td: Todo) -> i32 needs { Win } {
+    let at = td.at ?? Point {}
+    let to = td.color.to_i32()
+    let _ = Win.update_window(td.owner)
+    let frames: i32 = 0
+    let from: f64 = 0.0
+    while frames < 400 {
+        let _ = Win.dwm_flush()
+        if frames == 0 { from = now_ms() }
+        let ms = (now_ms() - from).to_f32()
+        let left = 1.0 - fmin(1.0, ms / 260.0)
+        let y = at.y + iround((to - at.y).to_f32() * (1.0 - left * left * left))
+        let _ = Win.set_window_pos(td.owner, 0, at.x, y, 0, 0, 0x15)
+        let _ = Win.set_layered(td.owner, 0, iround(255.0 * fmin(1.0, ms / 160.0)).to_u8(), 2)
+        frames += 1
+        if ms >= 260.0 { break }
+    }
+    frames
+}

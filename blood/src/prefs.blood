@@ -1,0 +1,711 @@
+/// Le impostazioni: sezioni, schede e controlli. La pagina delle schede è una finestra figlia con lo scorrimento, e vive nella finestra
+/// delle impostazioni (sezioni a sinistra) o dentro lo storico (sezioni in una riga in alto). Le modifiche valgono solo salvando.
+namespace snap
+
+pub struct Field { id: i32, h: u64 }
+pub struct Prefs {
+    host: u64 = 0, page: u64 = 0, ui: Ui = Ui {}, compact: bool = false, sel: i32 = 0, scroll: i32 = 0, tall: i32 = 0, y: i32 = 0, area: Rect = Rect {},
+    s: Settings = Settings {}, autostart: bool = false, fields: Vec<Field> = [], font: u64 = 0, brush: u64 = 0,
+    languages: Vec<(str, str)> = [], ocr_text: str = "", ocr_bad: bool = false, ocr_busy: bool = false, about: str = "", about_busy: bool = false,
+    file_note: str = "", folder_now: str = "",
+}
+const Q_LANGUAGE: i32 = 1
+const Q_THEME: i32 = 2
+const Q_AUTOSTART: i32 = 3
+const Q_DOUBLE: i32 = 4
+const Q_FIT: i32 = 5
+const Q_CURSOR: i32 = 10
+const Q_MAGNIFIER: i32 = 11
+const Q_SOUND: i32 = 12
+const Q_DELAY: i32 = 13
+const Q_FULL: i32 = 14
+const Q_WINDOW: i32 = 15
+/// Scorciatoie: da 20 a 25, nell'ordine della pagina.
+const Q_KEYS: i32 = 20
+const Q_DEST: i32 = 30
+const Q_FOLDER: i32 = 35
+const Q_BROWSE: i32 = 36
+const Q_TEMPLATE: i32 = 37
+const Q_FORMAT: i32 = 38
+const Q_JPEG: i32 = 39
+const Q_EXISTS: i32 = 40
+const Q_COPYPATH: i32 = 41
+const Q_DELETE: i32 = 42
+const Q_OCRLANG: i32 = 50
+pub const Q_ENHANCED: i32 = 51
+const Q_MAIL: i32 = 60
+const Q_GITHUB: i32 = 61
+const Q_RELEASES: i32 = 62
+const Q_UPDATE: i32 = 63
+/// Le sezioni, negli elementi della finestra che ospita il pannello.
+pub const Q_NAV: i32 = 500
+pub const Q_SAVE: i32 = 510
+pub const Q_CANCEL: i32 = 511
+pub const R_PREFS: i32 = 500
+pub const R_PREFS_FOLDER: i32 = 499
+
+fn page_keys() -> Vec<str> { ["settings.general", "settings.capture", "settings.hotkeys", "settings.output", "settings.ocr", "settings.about"] }
+fn destination_ids() -> Vec<str> { ["Picker", "Editor", "File", "SaveAs", "Clipboard"] }
+fn hotkey_labels() -> Vec<str> { ["tray.region", "tray.scroll", "tray.window", "tray.fullScreen", "tray.lastRegion", "tray.text"] }
+fn Settings.hotkey(s: Settings, i: i32) -> str {
+    match i { 0 => s.hotkey_region.clone(), 1 => s.hotkey_scroll.clone(), 2 => s.hotkey_window.clone(), 3 => s.hotkey_full_screen.clone(), 4 => s.hotkey_last_region.clone(), _ => s.hotkey_ocr.clone() }
+}
+fn Settings.set_hotkey(mut s: Settings, i: i32, v: str) {
+    match i {
+        0 => s.hotkey_region = v.clone()
+        1 => s.hotkey_scroll = v.clone()
+        2 => s.hotkey_window = v.clone()
+        3 => s.hotkey_full_screen = v.clone()
+        4 => s.hotkey_last_region = v.clone()
+        _ => s.hotkey_ocr = v.clone()
+    }
+}
+/// Le scelte di una tendina: valore salvato e testo.
+fn Prefs.choices(p: Prefs, id: i32) -> Vec<(str, str)> needs { Win, Gp, Com, Disk, Sys } {
+    match id {
+        Q_LANGUAGE => [("it", "Italiano"), ("en", "English")]
+        Q_THEME => [("System", t("settings.themeSystem")), ("Light", t("settings.themeLight")), ("Dark", t("settings.themeDark"))]
+        Q_DOUBLE => [("None", t("settings.trayDoubleClickNone")), ("OpenFolder", t("tray.openFolder")), ("Region", t("tray.region")), ("Settings", t("settings.title"))]
+        Q_FULL => [("UnderMouse", t("tray.monitorUnderMouse")), ("All", t("tray.monitorAll"))]
+        Q_WINDOW => [("False", t("settings.windowActive")), ("True", t("settings.windowPick"))]
+        Q_FORMAT => [("png", "PNG"), ("jpg", "JPEG"), ("bmp", "BMP"), ("gif", "GIF"), ("tiff", "TIFF"), ("pdf", "PDF")]
+        Q_EXISTS => [("Number", t("settings.existsNumber")), ("Overwrite", t("settings.existsOverwrite")), ("Ask", t("settings.existsAsk"))]
+        Q_DELETE => {
+            let out: Vec<(str, str)> = []
+            for d in day_choices() { out.push(("$d", day_name(d))) }
+            out
+        }
+        _ => {
+            let out: Vec<(str, str)> = [("", t("settings.ocrAuto"))]
+            for l in p.languages { out.push((l.0.clone(), "${l.1} (${l.0})")) }
+            out
+        }
+    }
+}
+fn Prefs.chosen(p: Prefs, id: i32) -> i32 needs { Win, Gp, Com, Disk, Sys } {
+    let v = match id {
+        Q_LANGUAGE => p.s.language.clone(), Q_THEME => p.s.theme.clone(), Q_DOUBLE => p.s.tray_double_click.clone(), Q_FULL => p.s.full_screen_mode.clone(),
+        Q_WINDOW => if p.s.window_hotkey_interactive { "True" } else { "False" }, Q_FORMAT => normalize_format(p.s.format), Q_EXISTS => p.s.file_exists.clone(),
+        Q_DELETE => if day_choices().contains(p.s.auto_delete_days) { "${p.s.auto_delete_days}" } else { "30" }, _ => p.s.ocr_language.clone(),
+    }
+    let c = p.choices(id)
+    for i in 0..c.len() { if lower(c[i].0) == lower(v) { return i.to_i32() } }
+    0
+}
+fn Prefs.choose(mut p: Prefs, id: i32, i: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let v = p.choices(id)[i.to_u64()].0.clone()
+    match id {
+        Q_LANGUAGE => p.s.language = v
+        Q_THEME => p.s.theme = v
+        Q_DOUBLE => p.s.tray_double_click = v
+        Q_FULL => p.s.full_screen_mode = v
+        Q_WINDOW => p.s.window_hotkey_interactive = v == "True"
+        Q_FORMAT => p.s.format = v
+        Q_EXISTS => p.s.file_exists = v
+        Q_DELETE => p.s.auto_delete_days = parse_int(v) ?? 30
+        _ => p.s.ocr_language = v
+    }
+}
+fn Prefs.flag(p: Prefs, id: i32) -> bool {
+    match id {
+        Q_AUTOSTART => p.autostart, Q_FIT => p.s.editor_fit_window_to_image, Q_CURSOR => p.s.capture_mouse_pointer, Q_MAGNIFIER => p.s.show_magnifier,
+        Q_SOUND => p.s.play_camera_sound, Q_COPYPATH => p.s.copy_path_to_clipboard, _ => p.s.ocr_enhanced,
+    }
+}
+fn Prefs.flip(mut p: Prefs, id: i32) {
+    match id {
+        Q_AUTOSTART => p.autostart = !p.autostart
+        Q_FIT => p.s.editor_fit_window_to_image = !p.s.editor_fit_window_to_image
+        Q_CURSOR => p.s.capture_mouse_pointer = !p.s.capture_mouse_pointer
+        Q_MAGNIFIER => p.s.show_magnifier = !p.s.show_magnifier
+        Q_SOUND => p.s.play_camera_sound = !p.s.play_camera_sound
+        Q_COPYPATH => p.s.copy_path_to_clipboard = !p.s.copy_path_to_clipboard
+        _ => p.s.ocr_enhanced = !p.s.ocr_enhanced
+    }
+}
+fn is_toggle(id: i32) -> bool { match id { Q_AUTOSTART | Q_FIT | Q_CURSOR | Q_MAGNIFIER | Q_SOUND | Q_COPYPATH | Q_ENHANCED => true, _ => false } }
+fn is_choice(id: i32) -> bool { match id { Q_LANGUAGE | Q_THEME | Q_DOUBLE | Q_FULL | Q_WINDOW | Q_FORMAT | Q_EXISTS | Q_DELETE | Q_OCRLANG => true, _ => false } }
+fn is_hotkey(id: i32) -> bool { id >= Q_KEYS && id < Q_KEYS + 6 }
+/// Valore, minimo, massimo e passo di una casella numerica.
+fn Prefs.number(p: Prefs, id: i32) -> (i32, i32, i32, i32) { if id == Q_DELAY { (iclamp(p.s.capture_delay_ms, 0, 30000), 0, 30000, 500) } else { (iclamp(p.s.jpeg_quality, 1, 100), 1, 100, 5) } }
+
+// ---- schede -------------------------------------------------------------------------------------------
+
+/// Una scheda: nome e descrizione a sinistra, controlli a destra, o sotto se sono larghi o lo spazio è poco. Le misure dei controlli
+/// (`parts`) partono da 0; una larghezza o una posizione negativa si conta dal bordo destro.
+fn Prefs.card(mut p: Prefs, title: str, desc: str, parts: [Spot], stack: bool, plain: bool, color: u32) needs { Win, Gp, Com, Disk, Sys } {
+    let u = p.ui.dpi
+    let w = p.ui.client().w - (if p.compact { 16 } else { 40 }) * u / 96
+    let left = (if p.compact { 8 } else { 16 }) * u / 96
+    if title.is_empty() && desc.is_empty() && parts.len == 0 { return }
+    let px = (if plain { 4 } else { 16 }) * u / 96
+    let py = (if plain { 6 } else { 10 }) * u / 96
+    let inner = imax(1, w - px * 2)
+    let ew: i32 = 0
+    let eh: i32 = 0
+    for s in parts {
+        eh = imax(eh, s.r.bottom())
+        ew = imax(ew, if s.r.w < 0 || s.r.x < 0 { inner } else { s.r.right() })
+    }
+    let has = parts.len > 0
+    let gap = 16 * u / 96
+    let stacked = has && (stack || (title.is_empty() && desc.is_empty()) || inner - ew - gap < 110 * u / 96)
+    let tw = if !has || stacked { inner } else { inner - ew - gap }
+    let th = p.ui.measure(title, 0, tw).1
+    let dh = p.ui.measure(desc, 0, tw).1
+    let back = if plain { p.ui.pal.background } else { p.ui.pal.card }
+    let id = if has && parts[0].kind == K_TOGGLE { parts[0].id } else { 0 }
+    let at = p.ui.spots.len()
+    p.ui.spots.push(Spot { id, kind: if plain { K_LABEL } else { K_CARD }, off: has && parts[0].off })
+    let y = p.y + py
+    let ex: i32 = 0
+    let ey: i32 = 0
+    let h: i32 = 0
+    if stacked {
+        if th > 0 {
+            p.ui.spots.push(Spot { r: rect(left + px, y, tw, th), text: title.clone(), wrap: true, back })
+            y += th + 6 * u / 96
+        }
+        ex = left + px
+        ey = y
+        y += eh
+        if dh > 0 {
+            y += 6 * u / 96
+            p.ui.spots.push(Spot { r: rect(left + px, y, tw, dh), text: desc.clone(), wrap: true, color, back })
+            y += dh
+        }
+        h = y + py - p.y
+    } else {
+        let all = th + (if th > 0 && dh > 0 { 2 * u / 96 } else { 0 }) + dh
+        h = imax(if plain { 0 } else if p.compact { 48 * u / 96 } else { 60 * u / 96 }, imax(all, eh) + py * 2)
+        let ty = p.y + (h - all) / 2
+        if th > 0 { p.ui.spots.push(Spot { r: rect(left + px, ty, tw, th), text: title.clone(), wrap: true, back }) }
+        if dh > 0 { p.ui.spots.push(Spot { r: rect(left + px, ty + all - dh, tw, dh), text: desc.clone(), wrap: true, color, back }) }
+        ex = left + w - px - ew
+        ey = p.y + (h - eh) / 2
+    }
+    for s0 in parts {
+        let s = s0.clone()
+        let x = if s.r.x < 0 { inner + s.r.x } else { s.r.x }
+        let sw = if s.r.w < 0 { inner + s.r.w } else { s.r.w }
+        s.r = rect(ex + x, ey + s.r.y, sw, s.r.h)
+        s.back = back
+        p.ui.spots.push(move s)
+    }
+    p.ui.spots[at].r = rect(left, p.y, w, h)
+    p.y += h + 4 * u / 96
+}
+fn Prefs.note(mut p: Prefs, text: str) needs { Win, Gp, Com, Disk, Sys } { p.card("", text, [], false, true, p.ui.pal.muted) }
+fn Prefs.toggle(mut p: Prefs, id: i32, key: str) needs { Win, Gp, Com, Disk, Sys } {
+    let tw = if p.compact { 0 } else { imax(p.ui.text_w(t("toggle.on")), p.ui.text_w(t("toggle.off"))) + p.ui.u(8) }
+    p.card(t(key), "", [Spot { id, kind: K_TOGGLE, on: p.flag(id), text: if p.compact { "" } else { "1" }, r: rect(0, 0, tw + p.ui.u(44), p.ui.u(24)) }], false, false, 0)
+}
+fn Prefs.combo(mut p: Prefs, id: i32, key: str, desc: str) needs { Win, Gp, Com, Disk, Sys } {
+    let c = p.choices(id)
+    p.card(t(key), desc, [Spot { id, kind: K_COMBO, text: c[p.chosen(id).to_u64()].1.clone(), off: id == Q_OCRLANG && p.ocr_busy, r: rect(0, 0, p.ui.u(180), p.ui.u(28)) }], false, false, p.ui.pal.muted)
+}
+fn Prefs.number_row(mut p: Prefs, id: i32, key: str) needs { Win, Gp, Com, Disk, Sys } {
+    p.card(t(key), "", [Spot { id, kind: K_NUMBER, text: p.ui.number_text(id, p.number(id).0), r: rect(0, 0, p.ui.u(90), p.ui.u(28)) }], false, false, 0)
+}
+fn Prefs.link(mut p: Prefs, id: i32, key: str, text: str) needs { Win, Gp, Com, Disk, Sys } {
+    let w = p.ui.text_w(text) + 2
+    p.card(t(key), "", [Spot { id, kind: if id == 0 { K_LABEL } else { K_LINK }, text: text.clone(), color: if id == 0 { p.ui.pal.muted } else { 0 }, r: rect(0, 0, w, p.ui.u(20)) }], false, false, 0)
+}
+/// Ricostruisce la pagina scelta; due giri, perché la barra di scorrimento che compare stringe le schede.
+pub fn Prefs.build(mut p: Prefs) needs { Win, Gp, Com, Disk, Sys } {
+    for _n in 0..2u32 {
+        let w = p.ui.client().w
+        p.ui.spots = []
+        p.y = (if p.compact { 4 } else { 10 }) * p.ui.dpi / 96 - p.scroll
+        if !p.compact {
+            p.ui.spots.push(Spot { r: rect(p.ui.u(12), p.y, w, p.ui.u(30)), text: t(page_keys()[p.sel.to_u64()]), font: F_HEADING })
+            p.y += p.ui.u(40)
+        }
+        match p.sel {
+            0 => {
+                p.combo(Q_LANGUAGE, "settings.language", "")
+                p.combo(Q_THEME, "settings.theme", "")
+                p.toggle(Q_AUTOSTART, "settings.autostart")
+                p.combo(Q_DOUBLE, "settings.trayDoubleClick", "")
+                p.toggle(Q_FIT, "settings.editorFit")
+                p.note(p.file_note.clone())
+            }
+            1 => {
+                p.toggle(Q_CURSOR, "settings.cursor")
+                p.toggle(Q_MAGNIFIER, "settings.magnifier")
+                p.toggle(Q_SOUND, "settings.sound")
+                p.number_row(Q_DELAY, "settings.delay")
+                p.combo(Q_FULL, "settings.fullScreenMode", "")
+                p.combo(Q_WINDOW, "settings.windowHotkeyMode", "")
+            }
+            2 => p.build_hotkeys()
+            3 => p.build_output()
+            4 => p.build_ocr()
+            _ => p.build_about()
+        }
+        p.tall = p.y + p.scroll + p.ui.u(8)
+        let view = p.ui.client().h
+        let _ = Win.scroll_info(p.page, 1, ScrollInfo { mask: 7, max: p.tall - 1, page: view.to_u32(), pos: p.scroll }, 1)
+        let most = imax(0, p.tall - view)
+        if p.scroll > most { p.scroll = most } else if p.ui.client().w == w { break }
+    }
+    p.place_fields()
+    redraw(p.page)
+}
+fn Prefs.build_hotkeys(mut p: Prefs) needs { Win, Gp, Com, Disk, Sys } {
+    let twice = ""
+    for i in 0..6i32 {
+        let h = parse_hotkey(p.s.hotkey(i))
+        p.card(t(hotkey_labels()[i.to_u64()]), "", [Spot { id: Q_KEYS + i, kind: K_KEYS, text: h.display(), r: rect(0, 0, p.ui.u(170), p.ui.u(28)) }], false, false, 0)
+        for k in 0..i { if h.key != 0 && twice.is_empty() && parse_hotkey(p.s.hotkey(k)) == h { twice = h.display() } }
+    }
+    // Avviso: giallo sullo scuro, ambra sul chiaro
+    if !twice.is_empty() { p.card("", tf("settings.hotkeyDuplicate", [twice]), [], false, true, if p.ui.pal.dark { rgb(0xFC, 0xE1, 0) } else { rgb(0x9D, 0x5D, 0) }) }
+    p.note(t("settings.hotkeyNote"))
+}
+fn Prefs.template_preview(p: Prefs) -> str needs { Win, Gp, Com, Disk, Sys } {
+    let now = SystemTime {}
+    Win.local_time(mut now)
+    let c = NameContext { time: now, title: t("settings.sampleTitle"), process: "app", w: 1280, h: 720, counter: p.s.counter, user: user_name(), machine: computer_name() }
+    "${expand_name(p.s.file_name_template, c)}.png   ·   $TEMPLATE_KEYS"
+}
+fn Prefs.build_output(mut p: Prefs) needs { Win, Gp, Com, Disk, Sys } {
+    let list: Vec<Spot> = []
+    let ids = destination_ids()
+    for i in 0..ids.len() {
+        let on = false
+        for d in p.s.destinations { if lower(d) == lower(ids[i]) { on = true } }
+        list.push(Spot { id: Q_DEST + i.to_i32(), kind: K_CHECK, on, text: t(if i == 0 { "settings.picker" } else { "dest.${ids[i]}" }), r: rect(0, i.to_i32() * p.ui.u(24), p.ui.u(210), p.ui.u(22)) })
+    }
+    p.card(t("settings.destinations"), "", list, false, false, 0)
+    let b = p.ui.u(88)
+    p.card(t("settings.folder"), "", [
+        Spot { id: Q_FOLDER, kind: K_FIELD, r: rect(0, 0, 0 - b - p.ui.u(8), p.ui.u(28)) }, Spot { id: Q_BROWSE, kind: K_STANDARD, text: t("settings.browse"), r: rect(0 - b, 0, b, p.ui.u(28)) },
+    ], true, false, 0)
+    p.card(t("settings.template"), p.template_preview(), [Spot { id: Q_TEMPLATE, kind: K_FIELD, r: rect(0, 0, -1, p.ui.u(28)) }], true, false, p.ui.pal.muted)
+    p.combo(Q_FORMAT, "settings.format", "")
+    p.number_row(Q_JPEG, "settings.jpegQuality")
+    p.combo(Q_EXISTS, "settings.fileExists", "")
+    p.toggle(Q_COPYPATH, "settings.copyPath")
+    p.combo(Q_DELETE, "settings.autoDelete", t("settings.autoDeleteNote"))
+}
+fn Prefs.build_ocr(mut p: Prefs) needs { Win, Gp, Com, Disk, Sys } {
+    p.combo(Q_OCRLANG, "settings.ocrLanguage", "")
+    let tw = if p.compact { 0 } else { imax(p.ui.text_w(t("toggle.on")), p.ui.text_w(t("toggle.off"))) + p.ui.u(8) }
+    p.card(t("ocrPlus.title"), p.ocr_text.clone(), [Spot { id: Q_ENHANCED, kind: K_TOGGLE, on: p.s.ocr_enhanced, off: p.ocr_busy || !onnx_present(), text: if p.compact { "" } else { "1" }, r: rect(0, 0, tw + p.ui.u(44), p.ui.u(24)) }],
+        false, false, if p.ocr_bad { p.ui.pal.danger() } else { p.ui.pal.muted })
+    p.note(t(if p.languages.is_empty() { "ocr.noLanguage" } else { "settings.ocrNote" }))
+}
+const TEMPLATE_KEYS: str = "{yyyy} {MM} {dd} {HH} {mm} {ss} {title} {process} {num:000} {user} {machine} {w} {h}"
+const AUTHOR_EMAIL: str = "baleight2@gmail.com"
+const GITHUB_URL: str = "https://github.com/baleight/SnapEight"
+fn Prefs.build_about(mut p: Prefs) needs { Win, Gp, Com, Disk, Sys } {
+    p.note("SnapBlood\n${t("about.tagline")}")
+    p.link(0, "about.version", VERSION)
+    p.link(0, "about.author", "baleight")
+    p.link(Q_MAIL, "about.email", AUTHOR_EMAIL)
+    p.link(Q_GITHUB, "about.github", "github.com/baleight/SnapEight")
+    if is_store() {
+        p.card(t("about.releases"), t("about.storeUpdates"), [], false, false, p.ui.pal.muted)
+        return
+    }
+    p.link(Q_RELEASES, "about.releases", t("about.releasesLink"))
+    let label = t("about.checkUpdates")
+    p.card("", p.about.clone(), [Spot { id: Q_UPDATE, kind: K_STANDARD, text: label, off: p.about_busy, r: rect(0, 0, p.ui.text_w(label) + p.ui.u(24), p.ui.u(30)) }], true, false, p.ui.pal.muted)
+}
+
+// ---- campi di testo ------------------------------------------------------------------------------------
+
+fn Prefs.field_text(p: Prefs, id: i32) -> str { if id == Q_FOLDER { p.s.output_folder.clone() } else { p.s.file_name_template.clone() } }
+fn Prefs.place_fields(mut p: Prefs) needs { Win, Gp, Com, Disk, Sys } {
+    for id in [Q_FOLDER, Q_TEMPLATE] {
+        let r = p.ui.area(id)
+        let h: u64 = 0
+        for f in p.fields { if f.id == id { h = f.h } }
+        if r.w <= 0 {
+            if h != 0 { let _ = Win.show_window(h, 0) }
+            continue
+        }
+        if h == 0 {
+            h = Win.create_window(0, wide("EDIT"), wide(p.field_text(id)), 0x50000080, 0, 0, 10, 10, p.page, 0, Win.module(0), 0)
+            let _ = Win.send_message(h, 0x30, p.ui.fonts[0], 1)
+            if id == Q_FOLDER {
+                // Il suggerimento grigio con la cartella che si usa se la casella è vuota
+                let cue = Win.wcsdup(wide(p.folder_now))
+                let _ = Win.send_message(h, 0x1501, 1, cue.to_i64())
+                Win.free(cue)
+            }
+            p.fields.push(Field { id, h })
+        }
+        let th = p.ui.u(17)
+        let _ = Win.move_window(h, r.x + p.ui.u(8), r.y + (r.h - th) / 2, r.w - p.ui.u(16), th, 1)
+        let _ = Win.show_window(h, 5)
+    }
+}
+
+// ---- apertura e chiusura -------------------------------------------------------------------------------
+
+/// Crea la pagina dentro `host`. Le scorciatoie si sospendono: premere Stamp nella casella avvierebbe una cattura.
+pub fn App.open_prefs(mut a: App, host: u64, area: Rect, compact: bool) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    if !a.prefs.is_empty() { return false }
+    a.clear_hotkeys()
+    let pal = a.pal
+    // Dentro lo storico il fondo è quello del pannello che galleggia
+    if compact { pal.background = pal.surface }
+    let page = Win.create_window(0x10000, wide(APP_CLASS), wide(""), 0x52200000, area.x, area.y, area.w, area.h, host, 0, Win.module(0), 0)
+    let _ = Win.set_window_ptr(page, -21, a.id.to_i64())
+    if pal.dark { let _ = Win.window_theme(page, wide("DarkMode_Explorer"), 0) }
+    let p = Prefs { host, page, compact, ui: Ui.new(page, pal), s: a.cfg.s.clone(), autostart: autostart_on(), brush: Win.create_brush(colorref(pal.field)), area }
+    p.file_note = "${t(if a.cfg.portable { "settings.portableNote" } else { "settings.fileNote" })}\n${a.cfg.path}"
+    p.folder_now = a.cfg.output()
+    p.languages = ocr_languages()
+    a.prefs.push(move p)
+    a.prefs_ocr_idle()
+    a.prefs[0].build()
+    true
+}
+/// Conclude la modifica: con `save` applica e salva, altrimenti scarta.
+pub fn App.close_prefs(mut a: App, save: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let p = move (a.prefs.pop() ?? return)
+    a.stop_models()
+    if save {
+        let old_folder = a.cfg.s.output_folder.clone()
+        let blocked = a.cfg.blocked
+        let days = p.s.auto_delete_days
+        // Ciò che è cambiato altrove mentre le impostazioni erano aperte resta com'è
+        let s = p.s.clone()
+        s.counter = a.cfg.s.counter
+        s.last_region = a.cfg.s.last_region.clone()
+        s.tool_defaults = a.cfg.s.tool_defaults.clone()
+        s.tool_presets = a.cfg.s.tool_presets.clone()
+        s.recent_colors = a.cfg.s.recent_colors.clone()
+        s.recent_stamps = a.cfg.s.recent_stamps.clone()
+        s.stamp_scale = a.cfg.s.stamp_scale
+        s.output_folder = old_folder.clone()
+        s.file_name_template = p.s.file_name_template.trim().clone()
+        if !onnx_present() { s.ocr_enhanced = false }
+        a.cfg.s = s
+        // Se la cartella non è cambiata, una cartella bloccata resta bloccata: va scelta di nuovo per renderla fidata
+        let chosen = p.s.output_folder.trim().clone()
+        if !blocked || chosen != old_folder { a.cfg.set_output(chosen) }
+        a.cfg.set_auto_delete(days)
+        if p.autostart != autostart_on() { set_autostart(p.autostart) }
+        if !a.cfg.s.ocr_enhanced { remove_models(a.cfg) }
+        a.cfg.save()
+        set_language(a.cfg.s.language)
+        a.pal = resolve_theme(a.cfg.s.theme)
+        dark_menus(a.pal.dark)
+        a.cleanup_soon(5000)
+    }
+    let _ = Win.set_window_ptr(p.page, -21, 0)
+    let _ = Win.destroy_window(p.page)
+    let _ = Win.delete_object(p.brush)
+    p.ui.free()
+    let failed = a.register_hotkeys()
+    if !failed.is_empty() { a.ask(0, 0, 0, tf("hotkey.failed", [join_list(failed, ", ")]), ASK_WARN) }
+    a.trim_soon()
+}
+
+// ---- messaggi della pagina -----------------------------------------------------------------------------
+
+pub fn App.prefs_msg(mut a: App, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    let h = a.prefs[0].page
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(h, mut p)
+            let g = a.prefs[0].ui.begin(a.prefs[0].ui.pal.background)
+            a.prefs[0].ui.draw(g)
+            g.free()
+            a.prefs[0].ui.show(dc, p.rc.rect())
+            let _ = Win.end_paint(h, p)
+        }
+        0x14 => return .Some(1)
+        0x200 | 0x201 | 0x202 | 0x203 | 0x2A3 => {
+            let id = a.prefs[0].ui.mouse(m, l)
+            if m == 0x201 {
+                let _ = Win.set_focus(a.prefs[0].host)
+                if a.prefs[0].ui.down == 0 { a.prefs_focus(0) }
+            }
+            if id != 0 { a.prefs_click(id, mouse_point(l)) }
+        }
+        0x20A => a.prefs_scroll(a.prefs[0].scroll - wheel_delta(w))
+        0x115 => {
+            let info = ScrollInfo {}
+            let _ = Win.get_scroll_info(h, 1, mut info)
+            a.prefs_scroll(match (w & 0xFFFF).to_i32() { 0 => info.pos - 40, 1 => info.pos + 40, 2 => info.pos - info.page.to_i32(), 3 => info.pos + info.page.to_i32(), 4 | 5 => info.track, _ => info.pos })
+        }
+        0x133 | 0x138 => {
+            let _ = Win.set_text_color(w, colorref(a.pal.text))
+            let _ = Win.set_bk_color(w, colorref(a.pal.field))
+            return .Some(a.prefs[0].brush.to_i64())
+        }
+        0x111 => {
+            let code = (w >> 16) & 0xFFFF
+            for i in 0..a.prefs[0].fields.len() {
+                if a.prefs[0].fields[i].h != l.to_u64() { continue }
+                let id = a.prefs[0].fields[i].id
+                if code == 0x300 {
+                    let text = window_text(l.to_u64())
+                    if id == Q_FOLDER { a.prefs[0].s.output_folder = text } else {
+                        a.prefs[0].s.file_name_template = text
+                        a.prefs[0].build()
+                    }
+                }
+                if code == 0x100 { a.prefs[0].ui.focus = id }
+                if code == 0x200 && a.prefs[0].ui.focus == id { a.prefs[0].ui.focus = 0 }
+                redraw(h)
+                break
+            }
+        }
+        _ => return .None
+    }
+    .Some(0)
+}
+fn App.prefs_scroll(mut a: App, to: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let v = iclamp(to, 0, imax(0, a.prefs[0].tall - a.prefs[0].ui.client().h))
+    if v == a.prefs[0].scroll { return }
+    a.prefs[0].scroll = v
+    a.prefs[0].build()
+}
+fn App.prefs_focus(mut a: App, id: i32) needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs[0].ui.focus != id { a.prefs[0].ui.typed = "" }
+    a.prefs[0].ui.focus = id
+    let to = a.prefs[0].host
+    for f in a.prefs[0].fields { if f.id == id { to = f.h } }
+    let _ = Win.set_focus(to)
+    if to != a.prefs[0].host { let _ = Win.send_message(to, 0xB1, 0, -1) }
+    redraw(a.prefs[0].page)
+}
+fn App.prefs_click(mut a: App, id: i32, at: Point) needs { Win, Gp, Com, Disk, Sys } {
+    if is_toggle(id) {
+        a.prefs[0].flip(id)
+        a.prefs[0].ui.focus = id
+        if id == Q_ENHANCED { a.prefs_models() }
+    } else if is_choice(id) {
+        let items: Vec<MenuItem> = []
+        let c = a.prefs[0].choices(id)
+        let now = a.prefs[0].chosen(id)
+        for i in 0..c.len() { items.push(MenuItem { id: i.to_i32() + 1, text: c[i].1.replace("&", "&&"), on: i.to_i32() == now }) }
+        a.prefs[0].ui.focus = id
+        a.drop_menu(a.prefs[0].ui, id, R_PREFS + id, 0, move items)
+    } else if id == Q_DELAY || id == Q_JPEG {
+        let n = a.prefs[0].number(id)
+        a.prefs_focus(id)
+        let v = a.prefs[0].ui.number_click(id, at, n.0, n.1, n.2, n.3)
+        if v is .Some(x) { a.prefs_number(id, x) }
+    } else if is_hotkey(id) || id == Q_FOLDER || id == Q_TEMPLATE { a.prefs_focus(id) } else if id >= Q_DEST && id < Q_DEST + 5 {
+        let all = destination_ids()
+        let pick = all[(id - Q_DEST).to_u64()].clone()
+        let list: Vec<str> = []
+        for d in all {
+            let on = false
+            for x in a.prefs[0].s.destinations { if lower(x) == lower(d) { on = true } }
+            if on != (d == pick) { list.push(d.clone()) }
+        }
+        a.prefs[0].s.destinations = list
+    } else {
+        match id {
+            Q_BROWSE => a.todo.push(Todo { kind: M_FOLDER, tag: R_PREFS_FOLDER, owner: a.prefs[0].host, text: if dir_exists(a.prefs[0].s.output_folder) { a.prefs[0].s.output_folder.clone() } else { a.cfg.output() } })
+            Q_MAIL => open_link("mailto:$AUTHOR_EMAIL")
+            Q_GITHUB => open_link(GITHUB_URL)
+            Q_RELEASES => open_link("$GITHUB_URL/releases")
+            Q_UPDATE => a.check_updates(true)
+            _ => {}
+        }
+    }
+    if !a.prefs.is_empty() { a.prefs[0].build() }
+}
+fn App.prefs_number(mut a: App, id: i32, v: i32) { if id == Q_DELAY { a.prefs[0].s.capture_delay_ms = v } else { a.prefs[0].s.jpeg_quality = v } }
+pub fn App.prefs_reply(mut a: App, r: Reply) needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs.is_empty() || r.code == 0 { return }
+    if r.tag == R_PREFS_FOLDER {
+        for f in a.prefs[0].fields { if f.id == Q_FOLDER { let _ = Win.set_window_text(f.h, wide(r.text)) } }
+        a.prefs[0].s.output_folder = r.text.clone()
+    } else {
+        let id = r.tag - R_PREFS
+        a.prefs[0].choose(id, r.code - 1)
+        if id == Q_OCRLANG { a.prefs_models() }
+    }
+    a.prefs[0].build()
+}
+/// Cambia sezione.
+pub fn App.prefs_show(mut a: App, i: i32) needs { Win, Gp, Com, Disk, Sys } {
+    a.prefs[0].sel = (i + 6) % 6
+    a.prefs[0].scroll = 0
+    a.prefs[0].ui.focus = 0
+    a.prefs[0].ui.hot = 0
+    a.prefs[0].build()
+    redraw(a.prefs[0].host)
+}
+/// Le sezioni, come elementi della finestra che ospita il pannello.
+pub fn App.prefs_nav(a: App, u: Ui, area: Rect) -> Vec<Spot> needs { Win, Gp, Com, Disk, Sys } {
+    let out: Vec<Spot> = []
+    let keys = page_keys()
+    let sel = a.prefs[0].sel
+    if !a.prefs[0].compact {
+        for i in 0..6i32 { out.push(Spot { id: Q_NAV + i, kind: K_NAV, text: t(keys[i.to_u64()]), on: i == sel, r: rect(u.u(9), u.u(13) + i * u.u(40), u.u(182), u.u(36)) }) }
+        return out
+    }
+    // Dal più comodo al più stretto: nomi completi, nomi brevi, poi voci con meno margine
+    let names: Vec<str> = []
+    let pad = 6i32
+    for f in [(false, 18i32), (true, 18), (true, 12), (true, 6)] {
+        names = []
+        let total: i32 = 0
+        for k in keys {
+            let short = t("${k}Short")
+            let n = if f.0 && short != "${k}Short" { short } else { t(k) }
+            total += u.text_w(n) + u.u(f.1) + 2
+            names.push(n)
+        }
+        pad = f.1
+        if total <= area.w - u.u(12) { break }
+    }
+    let x = area.x + u.u(6) + 1
+    for i in 0..6u64 {
+        let w = u.text_w(names[i]) + u.u(pad)
+        out.push(Spot { id: Q_NAV + i.to_i32(), kind: K_NAVTOP, text: names[i].clone(), tip: t(keys[i]), on: i.to_i32() == sel, back: a.pal.surface, r: rect(x, area.y, w, u.u(33)) })
+        x += w + 2
+    }
+    out
+}
+/// Tasti delle impostazioni (anche dal campo di testo col fuoco): 1 usato, 2 salva, 3 annulla, 0 non usato.
+pub fn App.prefs_key(mut a: App, k: i32, in_field: bool) -> i32 needs { Win, Gp, Com, Disk, Sys } {
+    let ctrl = key_down(0x11)
+    let f = a.prefs[0].ui.focus
+    if k == 0x1B { return 3 }
+    if ctrl && k == 83 && !is_hotkey(f) { return 2 }
+    if k == 9 {
+        if ctrl { a.prefs_show(a.prefs[0].sel + (if key_down(0x10) { -1 } else { 1 })) } else {
+            a.prefs[0].ui.next_focus(key_down(0x10))
+            a.prefs_focus(a.prefs[0].ui.focus)
+            a.prefs_reveal()
+        }
+        return 1
+    }
+    if in_field { return if k == 0x0D { 2 } else { 0 } }
+    if is_hotkey(f) {
+        let i = f - Q_KEYS
+        if (k == 0x2E || k == 8) && !ctrl && !key_down(0x10) && !key_down(0x12) { a.prefs[0].s.set_hotkey(i, "") } else {
+            let hk = hotkey_from_key(k)
+            if hk.key != 0 { a.prefs[0].s.set_hotkey(i, hk.text()) }
+        }
+        a.prefs[0].build()
+        return 1
+    }
+    if k == 0x0D { return 2 }
+    if f == Q_DELAY || f == Q_JPEG {
+        let n = a.prefs[0].number(f)
+        let v = a.prefs[0].ui.number_key(k, n.0, n.1, n.2, n.3)
+        if v is .Some(x) { a.prefs_number(f, x) }
+        a.prefs[0].build()
+        return 1
+    }
+    if is_choice(f) && (k == 0x26 || k == 0x28) {
+        let n = a.prefs[0].choices(f).len().to_i32()
+        a.prefs[0].choose(f, iclamp(a.prefs[0].chosen(f) + (if k == 0x26 { -1 } else { 1 }), 0, n - 1))
+        if f == Q_OCRLANG { a.prefs_models() }
+        a.prefs[0].build()
+        return 1
+    }
+    if k == 0x20 && f != 0 {
+        a.prefs_click(f, Point {})
+        return 1
+    }
+    match k {
+        0x21 => a.prefs_scroll(a.prefs[0].scroll - 400)
+        0x22 => a.prefs_scroll(a.prefs[0].scroll + 400)
+        _ => return 0
+    }
+    1
+}
+/// Porta in vista l'elemento col fuoco.
+fn App.prefs_reveal(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let r = a.prefs[0].ui.area(a.prefs[0].ui.focus)
+    let h = a.prefs[0].ui.client().h
+    if r.y < 20 { a.prefs_scroll(a.prefs[0].scroll + r.y - 60) } else if r.bottom() > h - 10 { a.prefs_scroll(a.prefs[0].scroll + r.bottom() - h + 60) }
+}
+
+// ---- finestra delle impostazioni -----------------------------------------------------------------------
+
+pub fn App.show_settings(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.window != 0 { let _ = Win.set_foreground(a.window) }
+    if !a.prefs.is_empty() { return }
+    let style: u32 = 0x02C80000
+    a.window = make_window(t("settings.title"), style, 0x10000, rect(0, 0, 10, 10), 0, a.id)
+    a.window_ui = Ui.new(a.window, a.pal)
+    let d = a.window_ui.dpi
+    let (w, h) = outer_size(780 * d / 96, 560 * d / 96, style, 0x10000, d.to_u32())
+    let at = centered(w, h, work_area_at(cursor_position()))
+    style_window(a.window, a.pal, false)
+    let _ = Win.send_message(a.window, 0x80, 1, a.icon.to_i64())
+    let _ = Win.send_message(a.window, 0x80, 0, a.small_icon.to_i64())
+    let _ = Win.set_window_pos(a.window, 0, at.x, at.y, w, h, 0x14)
+    let _ = a.open_prefs(a.window, rect(200 * d / 96, 0, 580 * d / 96, 504 * d / 96), false)
+    a.build_window()
+    let _ = Win.show_window(a.window, 5)
+    let _ = Win.set_foreground(a.window)
+    let _ = Win.set_focus(a.window)
+}
+fn App.build_window(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let c = a.window_ui.client()
+    let d = a.window_ui.dpi
+    let list = a.prefs_nav(a.window_ui, c)
+    let y = c.h - 48 * d / 96
+    list.push(Spot { id: Q_SAVE, kind: K_PRIMARY, text: t("settings.save"), r: rect(c.w - 120 * d / 96, y, 96 * d / 96, 32 * d / 96) })
+    list.push(Spot { id: Q_CANCEL, kind: K_STANDARD, text: t("dialog.cancel"), r: rect(c.w - 224 * d / 96, y, 96 * d / 96, 32 * d / 96) })
+    a.window_ui.spots = list
+    redraw(a.window)
+}
+pub fn App.close_window(mut a: App, save: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.window == 0 { return }
+    a.close_prefs(save)
+    let _ = Win.set_window_ptr(a.window, -21, 0)
+    let _ = Win.destroy_window(a.window)
+    a.window = 0
+    a.window_ui.free()
+}
+pub fn App.window_msg(mut a: App, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(a.window, mut p)
+            let g = a.window_ui.begin(a.pal.background)
+            a.window_ui.draw(g)
+            g.free()
+            a.window_ui.show(dc, p.rc.rect())
+            let _ = Win.end_paint(a.window, p)
+        }
+        0x14 => return .Some(1)
+        0x200 | 0x201 | 0x202 | 0x203 | 0x2A3 => {
+            let id = a.window_ui.mouse(m, l)
+            if id == Q_SAVE || id == Q_CANCEL { a.close_window(id == Q_SAVE) } else if id >= Q_NAV {
+                a.prefs_show(id - Q_NAV)
+                a.build_window()
+            }
+        }
+        0x20A => a.prefs_scroll(a.prefs[0].scroll - wheel_delta(w))
+        0x100 | 0x104 => {
+            if !a.window_key(w.to_i32(), false) { return .None }
+        }
+        // Il tasto Stamp non genera la pressione, solo il rilascio
+        0x101 | 0x105 => if w == 0x2C && is_hotkey(a.prefs[0].ui.focus) { let _ = a.prefs_key(0x2C, false) } else { return .None }
+        0x10 => a.close_window(false)
+        _ => return .None
+    }
+    .Some(0)
+}
+fn App.window_key(mut a: App, k: i32, in_field: bool) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let r = a.prefs_key(k, in_field)
+    if r >= 2 { a.close_window(r == 2) } else if r == 1 { a.build_window() }
+    r != 0
+}
+/// Un tasto arrivato a un campo di testo delle impostazioni.
+pub fn App.prefs_field_key(mut a: App, h: u64, k: i32) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs.is_empty() { return false }
+    let mine = false
+    for f in a.prefs[0].fields { if f.h == h { mine = true } }
+    if !mine { return false }
+    if a.prefs[0].host == a.window { a.window_key(k, true) } else { a.history_key(k, true) }
+}

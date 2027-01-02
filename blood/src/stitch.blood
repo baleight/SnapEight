@@ -1,0 +1,667 @@
+/// Cuce i fotogrammi di una cattura a scorrimento. Ogni riga è divisa in celle e ogni cella diventa un hash: lo spostamento
+/// tra due fotogrammi è quello che fa coincidere più celle, così un video o un pulsante fisso rovinano solo le celle che toccano.
+/// Quello che resta fermo sullo schermo mentre la pagina scorre (pulsanti, barre laterali) non si ripete a ogni giunta.
+/// Logica pura, senza schermo: si prova con immagini sintetiche.
+namespace snap
+
+pub const S_APPENDED: i32 = 0
+pub const S_NO_CHANGE: i32 = 1
+pub const S_NO_MATCH: i32 = 2
+pub const S_LIMIT: i32 = 3
+
+const MIN_OVERLAP: i32 = 32
+const MIN_INFORMATIVE: i32 = 8
+const MIN_CENTRAL: i32 = 64
+const MAX_COLUMNS: i32 = 16
+const MIN_COLUMN: i32 = 16
+const BLOCK: i32 = 8
+// Quota di celle uguali: per accettare uno spostamento da solo, con un vantaggio netto sugli altri, vicino a quello previsto, o fermo
+const STRICT: f64 = 0.9
+const RELAXED: f64 = 0.25
+const NEAR: f64 = 0.15
+const STILL: f64 = 0.5
+const RELAXED_ROWS: i32 = 24
+const SHADOW_ROWS: i32 = 24
+// Un secondo candidato deve avere al massimo questa parte delle celle del primo
+const RUNNER_UP: f64 = 0.6
+// Quota di blocchi fermi oltre la quale una colonna può far parte di una barra laterale
+const STATIC_COLUMN: f64 = 0.8
+// Parte dell'altezza che gli elementi fermi devono occupare perché sia una barra laterale e non un margine con un pulsante
+const SIDEBAR: f64 = 0.4
+// Blocchi di sfondo al massimo tra due parti ferme dello stesso elemento (circa 100 px)
+const MAX_GAP: i32 = 12
+
+struct Frame { px: Vec<u32> = [], rows: Vec<u64> = [], flat: Vec<bool> = [], cells: Vec<u64> = [], cell_flat: Vec<bool> = [] }
+@derive(Copy) struct Score { informative: i32 = 0, hits: i32 = 0, rows: i32 = 0 }
+fn Score.ratio(s: Score) -> f64 { if s.informative == 0 { 0.0 } else { s.hits.to_f64() / s.informative.to_f64() } }
+
+pub struct Stitcher {
+    w: i32 = 0, h: i32 = 0, max: i32 = 0, hash_w: i32 = 0, columns: i32 = 1, first: Vec<u32> = [], prev: Frame = Frame {},
+    /// Le righe della zona che scorre, una dopo l'altra; vuoto finché non si trova il primo spostamento.
+    rows: Vec<u32> = [],
+    /// Blocchi coperti da un elemento fisso (colonna, riga): si riempiono quando il contenuto sotto si vede altrove.
+    holes: Vec<Point> = [],
+    chunk: i32 = 0, grown: i32 = 0,
+    /// Fasce fisse in alto e in basso: misurate alla prima coppia di fotogrammi diversi, poi non cambiano più.
+    top: i32 = 0, bottom: i32 = 0, measured: bool = false, strip_checked: bool = false, cut_strip: bool = false,
+    last_shift: i32 = 0, by_pixels: bool = false,
+}
+/// `strip`: colonne a destra escluse dal confronto, dove sta la barra di scorrimento.
+pub fn Stitcher.new(move px: Vec<u32>, w: i32, h: i32, max: i32, strip: i32) -> Stitcher {
+    let hash_w = imax(1, w - imax(0, strip))
+    let s = Stitcher { w, h, max, hash_w, columns: iclamp(hash_w / MIN_COLUMN, 1, MAX_COLUMNS), first: px.clone() }
+    s.prev = s.frame(move px)
+    s
+}
+/// Altezza attuale dell'immagine composta.
+pub fn Stitcher.height(s: Stitcher) -> i32 { s.h + s.grown }
+/// Altezza della zona che scorre, tra le fasce fisse.
+pub fn Stitcher.central(s: Stitcher) -> i32 { s.h - s.top - s.bottom }
+
+fn Stitcher.frame(s: Stitcher, move px: Vec<u32>) -> Frame {
+    let n = (s.h * s.columns).to_u64()
+    let f = Frame { rows: Vec.with_capacity<u64>(s.h.to_u64()), flat: Vec.with_capacity<bool>(s.h.to_u64()), cells: Vec.with_capacity<u64>(n), cell_flat: Vec.with_capacity<bool>(n) }
+    let v = px.view_of()
+    for y in 0..s.h {
+        let start = (y * s.w).to_u64()
+        let first = v[start]
+        let row_same = true
+        let row: u64 = 14695981039346656037
+        for c in 0..s.columns {
+            let a = start + (c * s.hash_w / s.columns).to_u64()
+            let b = start + ((c + 1) * s.hash_w / s.columns).to_u64()
+            let cell = v[a]
+            let same = true
+            let hash: u64 = 14695981039346656037
+            for p in v[a..b] {
+                if p != cell { same = false }
+                hash = std.u64.wrapping_mul(hash ^ p.to_u64(), 1099511628211)
+            }
+            f.cells.push(hash)
+            f.cell_flat.push(same)
+            row_same = row_same && same && cell == first
+            row = std.u64.wrapping_mul(row ^ hash, 1099511628211)
+        }
+        f.rows.push(row)
+        f.flat.push(row_same)
+    }
+    f.px = px
+    f
+}
+/// `expected`: spostamento previsto in righe, 0 se ignoto: decide tra candidati alla pari. `reliable`: l'ha dichiarato il
+/// programma; si cerca lì vicino e vale anche se i pixel non dicono nulla.
+pub fn Stitcher.add(mut s: Stitcher, move px: Vec<u32>, expected: i32, reliable: bool) -> i32 {
+    let f = s.frame(move px)
+    let trusted = reliable && expected > 0
+    if !trusted && s.unchanged(f) { return S_NO_CHANGE }
+    // Le fasce si fissano solo con una coppia che ha davvero scorso: un cambiamento senza scorrimento non deve bloccarle
+    if !s.measured { s.measure_bands(f) }
+    let d = s.find_shift(f, expected, trusted)
+    if d == 0 {
+        if !s.measured {
+            s.top = 0
+            s.bottom = 0
+        }
+        // Contato su tutta l'altezza: con le fasce provvisorie resterebbero solo le righe cambiate
+        return if s.compare(f, 0).ratio() < STILL { S_NO_MATCH } else { S_NO_CHANGE }
+    }
+    let w = s.w.to_u64()
+    if !s.measured { s.rows = s.first.view_of()[s.top.to_u64() * w..(s.h - s.bottom).to_u64() * w].to_vec() }
+    s.measured = true
+    if !s.strip_checked { s.check_strip(f.px, d) }
+    let allowed = iclamp(s.max - s.height(), 0, d)
+    let start = s.h - s.bottom - d
+    for p in f.px.view_of()[start.to_u64() * w..(start + allowed).to_u64() * w] { s.rows.push(p) }
+    if s.bottom > 0 {
+        // L'ombra di una barra fissa in basso cade sulle righe subito sopra: ora le stesse righe si vedono pulite, più in alto
+        for y in imax(s.top + s.central() / 10, start - SHADOW_ROWS)..start { s.put(s.grown + d + y - s.top, 0, f.px, y, 0, s.w) }
+    }
+    s.remove_fixed(f.px, d, start)
+    s.grown += allowed
+    s.prev = f
+    s.last_shift = allowed
+    if allowed < d { S_LIMIT } else { S_APPENDED }
+}
+/// Copia `n` pixel della riga `y` di un fotogramma nella riga `r` dell'immagine.
+fn Stitcher.put(mut s: Stitcher, r: i32, x: i32, px: [u32], y: i32, from: i32, n: i32) {
+    let a = (r * s.w + x).to_u64()
+    let b = (y * s.w + from).to_u64()
+    for i in 0..n.to_u64() { s.rows[a + i] = px[b + i] }
+}
+/// L'immagine lunga: fascia alta del primo fotogramma, righe della zona che scorre, fascia bassa dell'ultimo.
+pub fn Stitcher.compose(s: Stitcher) -> Pixels {
+    let w = if s.cut_strip { s.hash_w } else { s.w }
+    let out: Vec<u32> = Vec.with_capacity<u32>((w * s.height()).to_u64())
+    add_rows(mut out, s.first, s.w, w, 0, if s.measured { s.top } else { s.h })
+    add_rows(mut out, s.rows, s.w, w, 0, s.rows.len().to_i32() / s.w)
+    if s.measured { add_rows(mut out, s.prev.px, s.w, w, s.h - s.bottom, s.h) }
+    Pixels { h: out.len().to_i32() / w, px: out, w }
+}
+fn add_rows(mut out: Vec<u32>, px: [u32], from_w: i32, w: i32, a: i32, b: i32) {
+    for y in a..b {
+        let at = (y * from_w).to_u64()
+        for p in px[at..at + w.to_u64()] { out.push(p) }
+    }
+}
+fn Stitcher.unchanged(s: Stitcher, f: Frame) -> bool {
+    for y in s.top.to_u64()..(s.h - s.bottom).to_u64() { if f.rows[y] != s.prev.rows[y] { return false } }
+    true
+}
+/// Quante celle non uniformi coincidono se il contenuto è salito di `d` righe.
+fn Stitcher.compare(s: Stitcher, f: Frame, d: i32) -> Score {
+    let out = Score {}
+    let n = s.columns.to_u64()
+    let a = f.cells.view_of()
+    let b = s.prev.cells.view_of()
+    let fa = f.cell_flat.view_of()
+    let fb = s.prev.cell_flat.view_of()
+    let shift = d.to_u64() * n
+    for y in s.top..s.h - s.bottom - d {
+        let at = y.to_u64() * n
+        let before = out.informative
+        for i in at..at + n {
+            if fa[i] && fb[i + shift] { continue }
+            out.informative += 1
+            if a[i] == b[i + shift] { out.hits += 1 }
+        }
+        if out.informative > before { out.rows += 1 }
+    }
+    out
+}
+/// Lo spostamento d con N[y] = P[y + d]; 0 se non si trova. Senza una previsione, più candidati alla pari (contenuto che si
+/// ripete) sono ambigui: meglio fermarsi che cucire male.
+fn Stitcher.find_shift(mut s: Stitcher, f: Frame, expected: i32, trusted: bool) -> i32 {
+    s.by_pixels = true
+    let last = s.central() - MIN_OVERLAP
+    if trusted {
+        // La previsione può sbagliare di poco: bordi e barre orizzontali contano nell'altezza dichiarata
+        let tolerance = imax(4, expected / 25)
+        let at: i32 = 0
+        let best = Score {}
+        for d in imax(1, expected - tolerance)..imin(last, expected + tolerance) + 1 {
+            let c = s.compare(f, d)
+            if c.hits > best.hits || (c.hits == best.hits && iabs(d - expected) < iabs(at - expected)) {
+                at = d
+                best = c
+            }
+        }
+        // Ci si scosta dalla previsione solo se i pixel sono nettamente a favore: con pochi dettagli vincerebbe una somiglianza casuale
+        if expected <= last {
+            let c = s.compare(f, expected)
+            if c.hits.to_f64() >= RUNNER_UP * best.hits.to_f64() {
+                at = expected
+                best = c
+            }
+        }
+        if best.rows >= MIN_INFORMATIVE && best.ratio() >= NEAR { return at }
+    }
+    let scores: Vec<Score> = []
+    for d in 0..imax(0, last) + 1 { scores.push(s.compare(f, d)) }
+    let best = 0u64
+    let tied = false
+    let want = expected
+    for d in 1..scores.len() {
+        let r = scores[d].ratio()
+        if scores[d].rows < MIN_INFORMATIVE || r < STRICT { continue }
+        if best == 0 || r > scores[best].ratio() {
+            best = d
+            tied = false
+        } else if r == scores[best].ratio() {
+            tied = true
+            if iabs(d.to_i32() - want) < iabs(best.to_i32() - want) { best = d }
+        }
+    }
+    if best > 0 { return if tied && expected <= 0 { 0 } else { best.to_i32() } }
+    // Parte dell'immagine cambia da sola (video, animazioni): basta che uno spostamento spieghi il resto molto meglio degli altri
+    for d in 1..scores.len() { if best == 0 || scores[d].hits > scores[best].hits { best = d } }
+    if best > 0 && scores[best].rows >= RELAXED_ROWS && scores[best].ratio() >= RELAXED && scores[best].hits > scores[0].hits {
+        let clear = true
+        for d in 1..scores.len() { if iabs(d.to_i32() - best.to_i32()) > 1 && scores[d].hits.to_f64() > RUNNER_UP * scores[best].hits.to_f64() { clear = false } }
+        if clear { return best.to_i32() }
+    }
+    if trusted && expected <= s.central() {
+        s.by_pixels = false
+        return expected
+    }
+    0
+}
+/// Righe uguali nella stessa posizione in alto e in basso: intestazioni e barre fisse. Ogni fascia finisce, verso il centro,
+/// con una riga non uniforme: le righe bianche che coincidono per caso restano nella zona che scorre.
+fn Stitcher.measure_bands(mut s: Stitcher, f: Frame) {
+    let n = s.h.to_u64()
+    let top = 0u64
+    while top < n && f.rows[top] == s.prev.rows[top] { top += 1 }
+    let bottom = 0u64
+    while bottom < n - top && f.rows[n - 1 - bottom] == s.prev.rows[n - 1 - bottom] { bottom += 1 }
+    while top > 0 && s.prev.flat[top - 1] { top -= 1 }
+    while bottom > 0 && s.prev.flat[n - bottom] { bottom -= 1 }
+    if n - top - bottom < MIN_CENTRAL.to_u64() {
+        top = 0
+        bottom = 0
+    }
+    s.top = top.to_i32()
+    s.bottom = bottom.to_i32()
+}
+
+// ---- elementi fissi --------------------------------------------------------------------------------------------
+
+/// Le griglie di blocchi di un passo, per righe di `across` blocchi.
+struct Fixed { mask: Vec<bool>, changed: Vec<bool>, columns: Vec<bool>, background: Vec<u32>, across: i32, down: i32 }
+/// Toglie dall'immagine ciò che è rimasto fermo mentre il contenuto scorreva. Un elemento piccolo lascia un vuoto riempito col
+/// contenuto vero, visto in un altro fotogramma; una colonna tutta ferma (barra laterale) resta solo nel primo fotogramma e
+/// nell'ultimo; in mezzo prende il suo colore di fondo.
+fn Stitcher.remove_fixed(mut s: Stitcher, now: [u32], shift: i32, chunk: i32) {
+    let x = s.fixed_blocks(now, shift)
+    let end = s.h - s.bottom
+    let central = s.central()
+    for bx in 0..x.across {
+        if !x.columns[bx.to_u64()] { continue }
+        let color = x.background[bx.to_u64()]
+        // Solo le righe del fotogramma precedente: quelle appena arrivate non hanno ancora un secondo fotogramma che confermi la
+        // barra, e potrebbero avere contenuto. Il primo fotogramma resta intero
+        for r in (if s.grown == 0 { central } else { s.grown + s.chunk - s.top })..s.grown + central {
+            let by = imin((r - s.grown) / BLOCK, x.down - 1)
+            // Un blocco cambiato può essere contenuto che nell'altro fotogramma è finito fuori o sotto un'intestazione: nel dubbio resta
+            if x.changed[(by * x.across + bx).to_u64()] && (by * BLOCK < shift || x.mask[((by * BLOCK - shift) / BLOCK * x.across + bx).to_u64()]) { continue }
+            let at = (r * s.w + bx * BLOCK).to_u64()
+            for i in at..at + BLOCK.to_u64() { s.rows[i] = color }
+        }
+    }
+    // Ciò che è fermo in entrambi copre le righe prese dal fotogramma precedente. Quelle di adesso si guardano al prossimo:
+    // così vale anche per un pulsante comparso solo ora
+    for by in imax(0, s.chunk - s.top) / BLOCK..x.down {
+        for bx in 0..x.across { if x.mask[(by * x.across + bx).to_u64()] && !x.columns[bx.to_u64()] { s.holes.push(Point { x: bx, y: s.grown + by * BLOCK }) } }
+    }
+    s.chunk = chunk
+    // Il fotogramma nuovo parte dalla riga grown + shift dell'immagine
+    let offset = s.grown + shift
+    let safe_top = s.top + central / 10
+    let total = s.rows.len().to_i32() / s.w
+    let left: Vec<Point> = []
+    for hole in std.mem.take(mut s.holes) {
+        let y = hole.y - offset + s.top
+        // Ormai fuori dallo schermo: resta com'era
+        if y < safe_top { continue }
+        let by = (y - s.top) / BLOCK
+        let hidden = y + BLOCK > end || x.mask[(by * x.across + hole.x).to_u64()] || (by + 1 < x.down && x.mask[((by + 1) * x.across + hole.x).to_u64()])
+        if hidden {
+            left.push(hole)
+            continue
+        }
+        for i in 0..BLOCK { if hole.y + i < total { s.put(hole.y + i, hole.x * BLOCK, now, y + i, hole.x * BLOCK, BLOCK) } }
+    }
+    s.holes = left
+}
+/// I blocchi fermi: uguali nella stessa posizione ma non dove il contenuto è andato. Si uniscono quelli tra il primo e l'ultimo
+/// di un tratto uguale e si allargano di uno per lato (bordi e ombre). Più i blocchi cambiati e le colonne delle barre laterali.
+fn Stitcher.fixed_blocks(s: Stitcher, now: [u32], shift: i32) -> Fixed {
+    let end = s.h - s.bottom
+    let across = s.hash_w / BLOCK
+    let down = s.central() / BLOCK
+    let n = (across * down).to_u64()
+    let before = s.prev.px.view_of()
+    let core: Vec<bool> = Vec.filled(n, false)
+    let x = Fixed { mask: Vec.filled(n, false), changed: Vec.filled(n, false), columns: [], background: [], across, down }
+    let still: Vec<bool> = []
+    let has_core: Vec<bool> = Vec.filled(across.to_u64(), false)
+    let tally = Tally.new((s.central() * BLOCK).to_u64())
+    for bx in 0..across {
+        let px = bx * BLOCK
+        let back = s.most_common(now, px, mut tally)
+        x.background.push(back)
+        let same: i32 = 0
+        let a: i32 = -1
+        let b: i32 = -1
+        let gap: i32 = 0
+        let scrolled = false
+        for by in 0..down + 1 {
+            let y = s.top + by * BLOCK
+            let close = true
+            if by < down && s.same(now, y, before, y, px) {
+                same += 1
+                let other = if y - shift >= s.top { y - shift } else { y + shift }
+                // Con un passo lungo la fascia centrale non ha un punto di confronto
+                if other + BLOCK > end { continue }
+                let moved = !(if other < y { s.same(now, other, before, y, px) } else { s.same(now, y, before, other, px) })
+                // Un tratto di sfondo può restare uguale per caso proprio dove il contenuto coperto torna visibile: non è un elemento fisso
+                if moved && !s.plain(now, y, px, back) {
+                    // Un'intestazione in alto e un pulsante in basso sono due elementi, anche se in mezzo c'è solo sfondo
+                    if gap > MAX_GAP && a >= 0 {
+                        for i in a..b + 1 { core[(i * across + bx).to_u64()] = true }
+                        has_core[bx.to_u64()] = true
+                        a = -1
+                    }
+                    gap = 0
+                    if a < 0 { a = by }
+                    b = by
+                } else { gap += 1 }
+                continue
+            }
+            if a >= 0 {
+                for i in a..b + 1 { core[(i * across + bx).to_u64()] = true }
+                has_core[bx.to_u64()] = true
+                a = -1
+                b = -1
+            }
+            if by < down {
+                x.changed[(by * across + bx).to_u64()] = true
+                // Contenuto che si è spostato con la pagina: la colonna non è una barra laterale, e colorarla lo cancellerebbe
+                if y - shift >= s.top && s.same(now, y - shift, before, y, px) && !s.plain(before, y, px, back) { scrolled = true }
+            }
+        }
+        still.push(!scrolled && same.to_f64() >= STATIC_COLUMN * down.to_f64())
+    }
+    for by in 0..down {
+        for bx in 0..across {
+            if !core[(by * across + bx).to_u64()] { continue }
+            for j in imax(0, by - 1)..imin(down, by + 2) { for i in imax(0, bx - 1)..imin(across, bx + 2) { x.mask[(j * across + i).to_u64()] = true } }
+        }
+    }
+    x.columns = s.sidebars(core, x.changed, still, has_core, across, down, shift)
+    x
+}
+/// Le colonne delle barre laterali: colonne ferme vicine che insieme hanno elementi fermi per buona parte dell'altezza.
+/// Si guarda tutta la barra e non la singola colonna, che può toccare solo qualche parola.
+fn Stitcher.sidebars(s: Stitcher, core: [bool], changed: [bool], still: [bool], has_core: [bool], across: i32, down: i32, shift: i32) -> Vec<bool> {
+    let columns: Vec<bool> = Vec.filled(across.to_u64(), false)
+    let start: i32 = 0
+    while start < across {
+        if !still[start.to_u64()] {
+            start += 1
+            continue
+        }
+        let end = start
+        while end + 1 < across && still[(end + 1).to_u64()] { end += 1 }
+        let next = end + 1
+        let longest: i32 = 0
+        let first: i32 = -1
+        let gap: i32 = 0
+        for by in 0..down {
+            let any = false
+            let lit = false
+            for bx in start..end + 1 {
+                if any { break }
+                any = core[(by * across + bx).to_u64()]
+                lit = lit || changed[(by * across + bx).to_u64()]
+            }
+            if !any {
+                // Una voce appena evidenziata fa parte della barra; la fascia centrale, senza un punto di confronto, non conta
+                if lit { gap = 0 } else if by * BLOCK >= shift || (by + 1) * BLOCK + shift <= s.central() { gap += 1 }
+                continue
+            }
+            if first < 0 || gap > MAX_GAP { first = by }
+            gap = 0
+            longest = imax(longest, by - first + 1)
+        }
+        if longest.to_f64() >= SIDEBAR * down.to_f64() && longest > 0 {
+            // Il margine vuoto intorno non fa parte della barra: lì può passare del contenuto
+            while !has_core[start.to_u64()] { start += 1 }
+            while !has_core[end.to_u64()] { end -= 1 }
+            for bx in imax(0, start - 1)..imin(across, end + 2) { columns[bx.to_u64()] = still[bx.to_u64()] }
+        }
+        start = next
+    }
+    columns
+}
+/// Vero se due blocchi di 8×8 sono uguali.
+fn Stitcher.same(s: Stitcher, a: [u32], ya: i32, b: [u32], yb: i32, x: i32) -> bool {
+    for i in 0..BLOCK {
+        let p = ((ya + i) * s.w + x).to_u64()
+        let q = ((yb + i) * s.w + x).to_u64()
+        for k in 0..BLOCK.to_u64() { if a[p + k] != b[q + k] { return false } }
+    }
+    true
+}
+fn Stitcher.plain(s: Stitcher, px: [u32], y: i32, x: i32, color: u32) -> bool {
+    for i in 0..BLOCK {
+        let p = ((y + i) * s.w + x).to_u64()
+        for k in 0..BLOCK.to_u64() { if px[p + k] != color { return false } }
+    }
+    true
+}
+/// Conta i colori senza svuotare la tabella a ogni colonna: vale solo ciò che porta il numero del giro.
+struct Tally { keys: Vec<u32>, counts: Vec<i32>, turn: Vec<u32>, now: u32 = 0, mask: u64 = 0 }
+fn Tally.new(n: u64) -> Tally {
+    let size = 16u64
+    while size < n * 2 { size *= 2 }
+    Tally { keys: Vec.filled(size, 0), counts: Vec.filled(size, 0), turn: Vec.filled(size, 0), mask: size - 1 }
+}
+fn Stitcher.most_common(s: Stitcher, px: [u32], x: i32, mut t: Tally) -> u32 {
+    t.now += 1
+    let best: u32 = 0
+    let top: i32 = 0
+    for y in s.top..s.h - s.bottom {
+        let at = (y * s.w + x).to_u64()
+        for c in px[at..at + BLOCK.to_u64()] {
+            let i = (c.to_u64() * 2654435761 >> 13) & t.mask
+            while t.turn[i] == t.now && t.keys[i] != c { i = (i + 1) & t.mask }
+            if t.turn[i] != t.now {
+                t.turn[i] = t.now
+                t.keys[i] = c
+                t.counts[i] = 0
+            }
+            t.counts[i] += 1
+            if t.counts[i] > top {
+                top = t.counts[i]
+                best = c
+            }
+        }
+    }
+    best
+}
+/// Al primo allineamento: se le colonne escluse dal confronto non coincidono, sono la barra e vanno tagliate.
+fn Stitcher.check_strip(mut s: Stitcher, px: [u32], shift: i32) {
+    s.strip_checked = true
+    for y in s.top..s.h - s.bottom - shift {
+        for x in s.hash_w..s.w {
+            if px[(y * s.w + x).to_u64()] != s.prev.px[((y + shift) * s.w + x).to_u64()] {
+                s.cut_strip = true
+                return
+            }
+        }
+    }
+}
+
+// ---- prove -------------------------------------------------------------------------------------------------------
+
+/// Righe casuali e distinte; ogni 37 righe un tratto di 6 righe bianche.
+fn doc(w: i32, h: i32, seed: u32) -> Pixels {
+    let px: Vec<u32> = Vec.with_capacity<u32>((w * h).to_u64())
+    let r = seed.to_u64() * 7919 + 1
+    for y in 0..h {
+        for _ in 0..w {
+            r = (r * 1103515245 + 12345) & 0x7FFFFFFF
+            px.push(if y % 37 >= 31 { 0xFFFFFFFF } else { 0xFF000000 | ((r >> 6).to_u32() & 0xFFFFFF) })
+        }
+    }
+    Pixels { px, w, h }
+}
+fn Pixels.cut(p: Pixels, x: i32, y: i32, w: i32, h: i32) -> Pixels {
+    let out: Vec<u32> = Vec.with_capacity<u32>((w * h).to_u64())
+    for j in y..y + h {
+        let at = (j * p.w + x).to_u64()
+        for v in p.px.view_of()[at..at + w.to_u64()] { out.push(v) }
+    }
+    Pixels { px: out, w, h }
+}
+fn Pixels.view(p: Pixels, top: i32, h: i32) -> Pixels { p.cut(0, top, p.w, h) }
+fn Pixels.paint(mut p: Pixels, r: Rect, c: u32) {
+    let a = r.cross(rect(0, 0, p.w, p.h))
+    for y in a.y..a.y + a.h { for x in a.x..a.x + a.w { p.px[(y * p.w + x).to_u64()] = c } }
+}
+fn Pixels.stamp(mut p: Pixels, q: Pixels, x: i32, y: i32) {
+    for j in 0..q.h { for i in 0..q.w { if y + j >= 0 && y + j < p.h && x + i < p.w { p.px[((y + j) * p.w + x + i).to_u64()] = q.px[(j * q.w + i).to_u64()] } } }
+}
+fn stack(parts: [Pixels]) -> Pixels {
+    let out = Pixels { w: parts[0].w }
+    for p in parts {
+        for v in p.px { out.px.push(v) }
+        out.h += p.h
+    }
+    out
+}
+fn same_px(a: Pixels, b: Pixels) -> bool { a.w == b.w && a.h == b.h && a.px == b.px }
+fn start_at(d: Pixels, h: i32, max: i32) -> Stitcher { Stitcher.new(d.view(0, h).px.clone(), d.w, h, max, 24) }
+fn run_steps(mut s: Stitcher, d: Pixels, steps: [i32]) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let top: i32 = 0
+    let expected: i32 = 0
+    for k in steps {
+        top += k
+        out.push(s.add(d.view(top, s.h).px.clone(), expected, false))
+        expected = k
+    }
+    out
+}
+test "stitching rebuilds the document" {
+    for steps in [vec_of([250, 250, 250, 250, 250, 250, 100]), vec_of([1, 1, 1]), vec_of([7, 7, 7]), vec_of([368, 368]), vec_of([120, 300, 17, 250])] {
+        let total: i32 = 400
+        for k in steps { total += k }
+        let d = doc(300, total, 1)
+        let s = start_at(d, 400, 30000)
+        for r in run_steps(mut s, d, steps) { assert r == S_APPENDED }
+        assert same_px(s.compose(), d)
+    }
+}
+fn vec_of(v: [i32]) -> Vec<i32> { v.to_vec() }
+test "stitching edge cases" {
+    // L'ultimo passo a vuoto non aggiunge niente
+    let d = doc(300, 1000, 4)
+    let s = start_at(d, 400, 30000)
+    assert run_steps(mut s, d, [300, 300, 0]) == [S_APPENDED, S_APPENDED, S_NO_CHANGE]
+    assert s.height() == 1000 && same_px(s.compose(), d)
+    // Fotogramma uguale, estraneo, a tinta unita, minuscolo
+    let one = start_at(doc(300, 400, 6), 400, 30000)
+    assert one.add(doc(300, 400, 6).px.clone(), 0, false) == S_NO_CHANGE && one.add(doc(300, 400, 70).px.clone(), 0, false) == S_NO_MATCH && one.height() == 400
+    let white: Vec<u32> = Vec.filled(120000, 0xFFFFFFFF)
+    let u = Stitcher.new(white.clone(), 300, 400, 30000, 24)
+    assert u.add(move white, 0, false) == S_NO_CHANGE
+    let tiny = start_at(doc(300, 50, 8), 40, 30000)
+    assert tiny.add(doc(300, 50, 8).view(10, 40).px.clone(), 0, false) == S_NO_MATCH && tiny.compose().h == 40
+    // Il limite taglia esattamente
+    let l = doc(300, 2000, 9)
+    let cut = start_at(l, 400, 1000)
+    assert run_steps(mut cut, l, [250, 250, 250]) == [S_APPENDED, S_APPENDED, S_LIMIT]
+    assert same_px(cut.compose(), l.view(0, 1000))
+}
+test "stitching repeated rows" {
+    // Periodo 60: con uno spostamento previsto si sceglie quello, senza è ambiguo
+    let motif = doc(300, 60, 5)
+    let parts: Vec<Pixels> = []
+    for _ in 0..10 { parts.push(motif.view(0, 60)) }
+    let d = stack(parts)
+    let s = start_at(d, 400, 30000)
+    assert s.add(d.view(200, 400).px.clone(), 200, false) == S_APPENDED && s.last_shift == 200
+    assert same_px(s.compose(), d)
+    let n = start_at(d, 400, 30000)
+    assert n.add(d.view(200, 400).px.clone(), 0, false) == S_NO_MATCH && n.height() == 400
+}
+test "stitching bands and scrollbar" {
+    let header = doc(300, 40, 20)
+    let footer = doc(300, 30, 21)
+    let d = doc(300, 330 + 600, 22)
+    let s = Stitcher.new(stack([header.view(0, 40), d.view(0, 330), footer.view(0, 30)]).px.clone(), 300, 400, 30000, 24)
+    for top in [200i32, 400, 600] { assert s.add(stack([header.view(0, 40), d.view(top, 330), footer.view(0, 30)]).px.clone(), 200, false) == S_APPENDED }
+    assert s.central() == 330 && same_px(s.compose(), stack([header, d, footer]))
+    // Righe bianche in fondo non sono una barra
+    let b = doc(300, 800, 23)
+    b.paint(rect(0, 380, 300, 20), 0xFFFFFFFF)
+    b.paint(rect(0, 580, 300, 20), 0xFFFFFFFF)
+    let sb = start_at(b, 400, 30000)
+    assert run_steps(mut sb, b, [200, 200]) == [S_APPENDED, S_APPENDED] && sb.central() == 400 && same_px(sb.compose(), b)
+    // Un'evidenziazione senza scorrimento non blocca le fasce
+    let e = doc(300, 600, 30)
+    let se = start_at(e, 400, 30000)
+    let lit = e.view(0, 400)
+    lit.paint(rect(0, 150, 300, 100), 0xFFFFFFE0)
+    assert se.add(lit.px, 0, false) == S_NO_CHANGE && se.add(e.view(200, 400).px.clone(), 0, false) == S_APPENDED
+    assert se.central() == 400 && same_px(se.compose(), e)
+    // La barra di scorrimento si taglia
+    let c = doc(300, 1400, 24)
+    let sc = Stitcher {}
+    for k in 0..5i32 {
+        let v = c.view(k * 250, 400)
+        v.paint(rect(276, 0, 24, 400), 0xFFD3D3D3)
+        v.paint(rect(276, k * 40, 24, 60), 0xFF696969)
+        if k == 0 { sc = Stitcher.new(v.px, 300, 400, 30000, 24) } else { assert sc.add(v.px, 250, false) == S_APPENDED }
+    }
+    assert same_px(sc.compose(), c.cut(0, 0, 276, 1400))
+}
+
+/// Fotogrammi a passi di 240 con sopra qualcosa che non è contenuto.
+fn noisy(d: Pixels, count: i32, reliable: bool, error: i32, kind: i32) -> Pixels {
+    let s = Stitcher {}
+    for i in 0..count + 1 {
+        let v = d.view(i * 240, 400)
+        match kind {
+            1 => v.stamp(doc(320, 300, 1000 + i.to_u32()), 0, 100 - i * 240)
+            2 => v.stamp(doc(640, 400, 1000 + i.to_u32()), 0, 0)
+            3 => v.stamp(doc(45, 45, 1000), 20, 340)
+            4 => {
+                v.paint(rect(0, 0, 160, 400), 0xFF000080)
+                let y: i32 = 10
+                while y < 400 {
+                    v.paint(rect(20, y, 40 + y * 7 % 90, 12), 0xFFFFFFFF)
+                    y += 50
+                }
+            }
+            5 => {
+                let y: i32 = 10
+                while y < 400 {
+                    v.paint(rect(20, y, 40 + y * 7 % 90, 12), 0xFF000080)
+                    y += 50
+                }
+            }
+            6 => {
+                v.paint(rect(0, 0, 300, 40), 0xFF000000)
+                v.stamp(doc(45, 45, 1000), 20, 340)
+            }
+            _ => {}
+        }
+        if i == 0 { s = Stitcher.new(v.px, 640, 400, 30000, 24) } else {
+            let r = s.add(v.px, if reliable { 240 + error } else { 0 }, reliable)
+            if r != S_APPENDED { return Pixels {} }
+        }
+    }
+    s.compose()
+}
+test "stitching pages with fixed elements" {
+    // Un video che scorre con la pagina non rompe la giunta
+    let d = doc(640, 1360, 40)
+    let v = noisy(d, 4, false, 0, 1)
+    assert v.h == 1360 && same_px(v.cut(320, 0, 320, 1360), d.cut(320, 0, 320, 1360))
+    // Lo spostamento dichiarato si corregge coi pixel, e basta da solo se un video riempie l'area
+    for e in [0i32, 8, -8] { assert same_px(noisy(d.view(0, 1120), 3, true, e, 0), d.view(0, 1120)) }
+    assert noisy(d.view(0, 880), 2, true, 0, 2).h == 880
+    // Un pulsante fisso resta solo alla fine, anche su un margine bianco o sotto un'intestazione fissa
+    assert same_px(noisy(d, 4, false, 0, 3).view(0, 1160), d.view(0, 1160))
+    let m = doc(640, 1360, 45)
+    m.paint(rect(0, 0, 100, 1360), 0xFFFFFFFF)
+    assert same_px(noisy(m, 4, false, 0, 6).cut(0, 48, 640, 1110), m.cut(0, 48, 640, 1110))
+    let y: i32 = 60
+    while y < 1360 {
+        m.paint(rect(0, y, 100, 50), 0xFF008000)
+        y += 330
+    }
+    assert same_px(noisy(m, 4, false, 0, 3).view(0, 1160), m.view(0, 1160))
+}
+test "stitching pages with a sidebar" {
+    let d = doc(640, 1120, 44)
+    let r = noisy(d, 3, false, 0, 4)
+    for x in [24i32, 70, 115] { for y in 400i32..880 { assert r.px[(y * r.w + x).to_u64()] == 0xFF000080 } }
+    assert r.px[(62 * r.w + 30).to_u64()] == 0xFFFFFFFF
+    let n = imin(r.w, 640) - 176
+    assert same_px(r.cut(176, 0, n, 1120), d.cut(176, 0, n, 1120))
+    // Contenuto rado accanto a una barra: nel dubbio non si tocca
+    let w = Pixels { px: Vec.filled(640 * 1360, 0xFFFFFFFF), w: 640, h: 1360 }
+    w.paint(rect(200, 130, 380, 520), 0xFF808080)
+    w.paint(rect(200, 760, 380, 450), 0xFF808080)
+    let y: i32 = 20
+    while y < 1360 {
+        w.paint(rect(210, y, 100 + y % 270, 10), 0xFF000000)
+        y += 170
+    }
+    let q = noisy(w, 4, true, 0, 5)
+    let k = imin(q.w, 640) - 190
+    assert same_px(q.cut(190, 0, k, 1360), w.cut(190, 0, k, 1360))
+}

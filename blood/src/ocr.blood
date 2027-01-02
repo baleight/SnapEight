@@ -1,0 +1,352 @@
+/// Riconoscimento del testo con il motore integrato in Windows (Windows.Media.Ocr): offline e senza dipendenze.
+/// Il motore si carica solo al primo uso. Gira sempre fuori dal thread dell'interfaccia.
+namespace snap
+
+/// Il risultato: le righe che si vedono, o il motivo per cui non si è potuto leggere.
+pub struct Reading { lines: Vec<Vec<Word>> = [], error: str = "" }
+
+// Sotto questa dimensione il motore spesso non trova nulla: le immagini piccole vengono circondate da un margine
+const MIN_SIDE: i32 = 160
+// Il testo a schermo è piccolo (10–14 px): ingrandito viene letto meglio
+const UPSCALE_BELOW: i32 = 1600
+
+// ---- le righe come si vedono ----------------------------------------------------------------------------
+
+// Il motore di Windows spezza una riga dove c'è molto spazio e restituisce i pezzi uno dopo l'altro: qui i pezzi alla
+// stessa altezza tornano su una riga sola, da sinistra a destra, separati da una tabulazione.
+struct Piece { words: Vec<Word>, r: RectF }
+fn line_bounds(w: [Word]) -> RectF {
+    let l = w[0].r.x
+    let t = w[0].r.y
+    let r = w[0].r.right()
+    let b = w[0].r.bottom()
+    for x in w {
+        l = fmin(l, x.r.x)
+        t = fmin(t, x.r.y)
+        r = fmax(r, x.r.right())
+        b = fmax(b, x.r.bottom())
+    }
+    rf(l, t, r - l, b - t)
+}
+/// Alla stessa altezza e uno di fianco all'altro: due pezzi sovrapposti in orizzontale sono righe diverse.
+fn same_row(a: RectF, b: RectF) -> bool {
+    let low = fmin(a.h, b.h)
+    if fmin(a.bottom(), b.bottom()) - fmax(a.y, b.y) < low * 0.5 { return false }
+    // Un titolo alto accanto a testo piccolo su più righe non è una riga sola
+    if fmax(a.h, b.h) > low * 2.0 { return false }
+    a.right() <= b.x || b.right() <= a.x
+}
+/// Ordina gli indici per chiave crescente, lasciando in ordine quelli uguali.
+pub fn order_by(keys: [f32]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..keys.len {
+        let at = out.len()
+        while at > 0 && keys[out[at - 1]] > keys[i] { at -= 1 }
+        let _ = try out.insert(at, i)
+    }
+    out
+}
+pub fn merge_rows(lines: [Vec<Word>]) -> Vec<Vec<Word>> {
+    let pieces: Vec<Piece> = []
+    for l in lines { if !l.is_empty() { pieces.push(Piece { words: l.clone(), r: line_bounds(l) }) } }
+    let keys: Vec<f32> = []
+    for p in pieces { keys.push(p.r.y + p.r.h / 2.0) }
+    let rows: Vec<Vec<u64>> = []
+    for k in order_by(keys) {
+        // Solo le ultime righe possono essere alla stessa altezza: i pezzi arrivano ordinati dall'alto
+        let home = rows.len()
+        for back in 1..4u64 {
+            if back > rows.len() { break }
+            let i = rows.len() - back
+            let all = true
+            for o in rows[i] { if !same_row(pieces[o].r, pieces[k].r) { all = false } }
+            if all {
+                home = i
+                break
+            }
+        }
+        if home == rows.len() { rows.push([k]) } else { rows[home].push(k) }
+    }
+    let tops: Vec<f32> = []
+    for r in rows {
+        let top = pieces[r[0]].r.y
+        for k in r { top = fmin(top, pieces[k].r.y) }
+        tops.push(top)
+    }
+    let out: Vec<Vec<Word>> = []
+    for n in order_by(tops) {
+        let lefts: Vec<f32> = []
+        for k in rows[n] { lefts.push(pieces[k].r.x) }
+        let words: Vec<Word> = []
+        for m in order_by(lefts) {
+            let first = true
+            for w in pieces[rows[n][m]].words {
+                // La prima parola di un pezzo che non apre la riga viene dopo uno spazio largo
+                words.push(Word { text: w.text.clone(), r: w.r, gap: first && !words.is_empty() })
+                first = false
+            }
+        }
+        out.push(words)
+    }
+    out
+}
+/// Il testo delle righe: parole separate da spazio, pezzi lontani da tabulazione, righe da a capo.
+pub fn lines_text(lines: [Vec<Word>]) -> str {
+    let out = ""
+    for l in lines {
+        if !out.is_empty() { out.push("\r\n") }
+        for i in 0..l.len() {
+            if i > 0 { out.push(if l[i].gap { "\t" } else { " " }) }
+            out.push(l[i].text)
+        }
+    }
+    out
+}
+
+// ---- motore di Windows ------------------------------------------------------------------------------------
+
+const OCR_CLASS: str = "Windows.Media.Ocr.OcrEngine"
+fn ocr_statics(r: WinRt) -> u64 needs { Com } { r.class(OCR_CLASS, guid(0x5BFFA85A, 0x35403384, 0x91694099, 0xA828D420)) }
+
+/// Le lingue OCR installate in Windows: tag (it-IT) e nome da mostrare.
+pub fn ocr_languages() -> Vec<(str, str)> needs { Win, Com } {
+    let out: Vec<(str, str)> = []
+    let r = WinRt.load()
+    if !r.ok() { return out }
+    let st = ocr_statics(r)
+    let list = prop(st, 7)
+    if list != 0 {
+        for i in 0..prop_u32(list, 7) {
+            let l = item_at(list, i)
+            if l != 0 {
+                let tag = r.take_text(prop(l, 6))
+                out.push((tag, r.take_text(prop(l, 7))))
+                com_release(l)
+            }
+        }
+    }
+    com_release(list)
+    com_release(st)
+    out
+}
+/// Il motore per la lingua chiesta, o per quelle del profilo utente.
+fn ocr_engine(r: WinRt, st: u64, tag: str) -> u64 needs { Win, Com, Disk } {
+    let engine = 0u64
+    if !tag.trim().is_empty() {
+        let f = r.class("Windows.Globalization.Language", guid(0x9B0252AC, 0x44F80C27, 0x939792B7, 0x3EC666FB))
+        let h = r.hstring(tag.trim())
+        let lang = 0u64
+        if f != 0 { let _ = Com.call_p_out(method(f, 6), f, h, mut lang) }
+        let _ = Com.hs_free(r.free, h)
+        if lang != 0 {
+            let yes: u32 = 0
+            let _ = Com.p_get32(method(st, 8), st, lang, mut yes)
+            if yes & 255 != 0 { let _ = Com.call_p_out(method(st, 9), st, lang, mut engine) }
+        }
+        com_release(lang)
+        com_release(f)
+        if engine != 0 { return engine }
+        log_warn("Lingua OCR '$tag' non installata in Windows: uso le lingue del profilo utente")
+    }
+    prop(st, 10)
+}
+/// Copia adatta al motore: ingrandita se piccola, ridotta se oltre il massimo, con margine se minuscola.
+@derive(Copy) pub struct Fitted { img: Bmp, scale: f64, px: i32, py: i32 }
+pub fn fit_for_ocr(image: Bmp, limit: i32) -> Fitted needs { Gp } {
+    let iw = image.w()
+    let ih = image.ht()
+    let longest = imax(iw, ih)
+    let scale = if longest <= UPSCALE_BELOW { 2.0 } else { 1.0 }
+    if longest.to_f64() * scale > limit.to_f64() { scale = limit.to_f64() / longest.to_f64() }
+    let w = imax(1, (iw.to_f64() * scale).to_i32())
+    let h = imax(1, (ih.to_f64() * scale).to_i32())
+    let px = imax(0, (MIN_SIDE - w + 1) / 2)
+    let py = imax(0, (MIN_SIDE - h + 1) / 2)
+    let out = Bmp.new(w + px * 2, h + py * 2)
+    let g = Gfx.of(out)
+    // Il margine ha il colore dell'angolo dell'immagine: un bordo di colore diverso verrebbe letto come un carattere
+    g.clear(with_alpha(255, image.pixel(0, 0)))
+    g.interp(if scale == 1.0 { 5 } else { 7 })
+    g.pixel(2)
+    let attr = 0u64
+    let _ = Gp.attr(mut attr)
+    let _ = Gp.attr_wrap(attr, 3, 0, 0)
+    g.part(image, rect(px, py, w, h).f(), image.full().f(), attr)
+    let _ = Gp.attr_delete(attr)
+    g.free()
+    Fitted { img: out, scale, px, py }
+}
+/// Riporta un riquadro del motore sull'immagine originale; vuoto se ne è fuori.
+fn back_to_image(r: RectF, f: Fitted, w: i32, h: i32) -> RectF {
+    let x0 = ((r.x.to_f64() - f.px.to_f64()) / f.scale).to_f32()
+    let y0 = ((r.y.to_f64() - f.py.to_f64()) / f.scale).to_f32()
+    let x1 = ((r.right().to_f64() - f.px.to_f64()) / f.scale).to_f32()
+    let y1 = ((r.bottom().to_f64() - f.py.to_f64()) / f.scale).to_f32()
+    let l = fmax(x0, 0.0)
+    let t = fmax(y0, 0.0)
+    rf(l, t, fmin(x1, w.to_f32()) - l, fmin(y1, h.to_f32()) - t)
+}
+/// Le righe che si vedono nell'immagine, con ogni parola e il suo rettangolo in pixel dell'immagine originale.
+pub fn windows_ocr(image: Bmp, tag: str) -> Reading needs { Win, Gp, Com, Disk } {
+    let r = WinRt.load()
+    if !r.ok() { return Reading { error: t("ocr.noLanguage") } }
+    let hr = Com.rt_init(r.init, 1)
+    let out = windows_ocr_in(r, image, tag)
+    if hr >= 0 { Com.rt_done(r.done) }
+    out
+}
+fn windows_ocr_in(r: WinRt, image: Bmp, tag: str) -> Reading needs { Win, Gp, Com, Disk } {
+    let st = ocr_statics(r)
+    if st == 0 { return Reading { error: t("ocr.noLanguage") } }
+    let engine = ocr_engine(r, st, tag)
+    let limit = prop_u32(st, 6).to_i32()
+    com_release(st)
+    if engine == 0 { return Reading { error: t("ocr.noLanguage") } }
+    let f = fit_for_ocr(image, if limit > 0 { limit } else { 2600 })
+    let soft = software_bitmap(r, f.img)
+    f.img.free()
+    let res = 0u64
+    if soft != 0 {
+        let op = 0u64
+        let _ = Com.call_p_out(method(engine, 6), engine, soft, mut op)
+        res = await_rt(op, 60000.0)
+        com_release(op)
+    }
+    com_release(soft)
+    com_release(engine)
+    if res == 0 { return Reading { error: "Windows.Media.Ocr" } }
+    let w = image.w()
+    let h = image.ht()
+    let found: Vec<Vec<Word>> = []
+    let lines = prop(res, 6)
+    for i in 0..prop_u32(lines, 7) {
+        let l = item_at(lines, i)
+        let words = prop(l, 6)
+        let row: Vec<Word> = []
+        for k in 0..prop_u32(words, 7) {
+            let x = item_at(words, k)
+            let b = RectF {}
+            let _ = Com.get_rect(method(x, 6), x, mut b)
+            let text = r.take_text(prop(x, 7))
+            com_release(x)
+            let at = back_to_image(b, f, w, h)
+            if at.w > 0.0 && at.h > 0.0 { row.push(Word { text, r: at }) }
+        }
+        com_release(words)
+        com_release(l)
+        if !row.is_empty() { found.push(row) }
+    }
+    com_release(lines)
+    com_release(res)
+    Reading { lines: merge_rows(found) }
+}
+/// Una SoftwareBitmap (BGRA premoltiplicato; qui tutto è opaco) coi pixel dell'immagine.
+fn software_bitmap(r: WinRt, b: Bmp) -> u64 needs { Win, Gp, Com } {
+    let px = b.pixels()
+    let bytes = (px.len() * 4).to_u32()
+    let f = r.class("Windows.Storage.Streams.Buffer", guid(0x71AF914D, 0x484BC10F, 0xBC1450BC, 0x273A3B62))
+    if f == 0 { return 0 }
+    let buf = 0u64
+    let _ = Com.n_out(method(f, 6), f, bytes, mut buf)
+    com_release(f)
+    if buf == 0 { return 0 }
+    let _ = Com.put32(method(buf, 8), buf, bytes)
+    let access = 0u64
+    let _ = Com.query(method(buf, 0), buf, guid(0x905A0FEF, 0x11DFBC53, 0x1E00498C, 0xDA86C64F), mut access)
+    let p = prop(access, 3)
+    if p != 0 { let _ = Win.poke32(p, px, bytes.to_u64()) }
+    com_release(access)
+    let out = 0u64
+    let st = r.class("Windows.Graphics.Imaging.SoftwareBitmap", guid(0xDF0385DB, 0x4A9D672F, 0x44C26E80, 0x863E342F))
+    if st != 0 && p != 0 { let _ = Com.bitmap_from(method(st, 10), st, buf, 87, b.w(), b.ht(), 0, mut out) }
+    com_release(st)
+    com_release(buf)
+    out
+}
+
+// ---- dal tray e dall'editor ------------------------------------------------------------------------------------
+
+/// PP-OCRv5 se l'utente l'ha attivato e i modelli ci sono, altrimenti (o se qualcosa va storto) il motore di Windows.
+pub fn recognize(image: Bmp, c: Config, engine: u64) -> Reading needs { Win, Gp, Com, Disk, Sys } {
+    if c.s.ocr_enhanced && imax(image.w(), image.ht()) <= 6000 {
+        let m = model_for(c.s.ocr_language)
+        let folder = models_folder(c)
+        if models_installed(folder, m) {
+            let from = now_ms()
+            let r = paddle_read(engine, image, folder, m)
+            if r.error.is_empty() {
+                log_info("PP-OCRv5 (${m.id}) ${image.w()}x${image.ht()}: ${(now_ms() - from).to_i64()} ms")
+                return r
+            }
+            log_error("PP-OCRv5 non riuscito: uso il motore di Windows (${r.error})")
+        } else { log_warn("Modelli PP-OCRv5 (${m.id}) non installati: uso il motore di Windows") }
+    }
+    windows_ocr(image, c.s.ocr_language)
+}
+/// Fa partire il riconoscimento; `who` è l'editor che lo chiede, 0 per quello dal tray. L'immagine passa al lavoro.
+fn App.begin_ocr(mut a: App, who: i64, delivery: i64, img: Bmp) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let j = Job { kind: J_OCR, hwnd: a.main, who, other: delivery, img, cfg: a.cfg.clone(), engine: a.engine, w: img.w(), h: img.ht() }
+    if start_job(move j) { return true }
+    img.free()
+    false
+}
+pub fn App.start_ocr(mut a: App, id: i64, img: Bmp) -> bool needs { Win, Gp, Com, Disk, Sys } { a.begin_ocr(0, id, img) }
+/// Testo (OCR): evidenzia nell'immagine le parole riconosciute. Chiamarla di nuovo esce dalla modalità.
+pub fn App.ed_ocr(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    if a.editors[i].sf.has_text() {
+        a.editors[i].sf.hide_text()
+        a.ed_say(i, "", "")
+        return
+    }
+    if a.editors[i].ocr { return }
+    // Si legge anche dalle immagini inserite; il bianco sta sotto le zone trasparenti della tela allargata
+    let img = flatten(a.editors[i].sf.composite(mut a.cache), 0xFFFFFFFF)
+    a.editors[i].ocr = a.begin_ocr(a.editors[i].id, 0, img)
+    a.ed_say(i, t("ocr.working"), "")
+}
+pub fn App.ocr_done(mut a: App, move j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    a.keep_engine()
+    let text = lines_text(j.words)
+    log_info("OCR ${j.w}x${j.h}: ${text.len()} caratteri in ${j.ms.to_i64()} ms")
+    if j.who == 0 {
+        if !j.text.is_empty() { a.balloon(t("ocr.title"), j.text, true) } else if text.is_empty() { a.balloon(t("ocr.title"), t("ocr.nothing"), false) } else {
+            let _ = copy_text(a.main, text)
+            a.balloon(t("ocr.copied"), first_chars(text, 200), false)
+        }
+        a.step(j.other)
+        return
+    }
+    let i = a.editor(j.who) ?? return
+    a.editors[i].ocr = false
+    if !j.text.is_empty() {
+        a.ed_say(i, j.text, "")
+        return
+    }
+    let layer = TextLayer.of(j.words)
+    let n = layer.count()
+    if n == 0 {
+        a.ed_say(i, t("ocr.nothing"), "")
+        return
+    }
+    a.editors[i].sf.show_text(move layer)
+    a.ed_sync(i)
+    a.ed_say(i, tf("ocr.found", ["$n"]), "")
+}
+/// I primi `n` caratteri, con i puntini se il testo continua.
+pub fn first_chars(s: str, n: u64) -> str {
+    let u = wide(s)
+    if u.len() - 1 <= n { return s.clone() }
+    "${from_utf16(u.view_of()[0..n])}…"
+}
+
+fn pw(t: str, x: f32, y: f32, w: f32, h: f32) -> Word { Word { text: t.clone(), r: rf(x, y, w, h) } }
+test "ocr rows" {
+    // Etichetta e valore separati da molto spazio tornano sulla stessa riga, con una tabulazione
+    let r = merge_rows([[pw("Nome", 10.0, 10.0, 40.0, 12.0)], [pw("Totale", 10.0, 40.0, 50.0, 12.0)], [pw("Mario", 300.0, 11.0, 40.0, 12.0), pw("Rossi", 345.0, 11.0, 40.0, 12.0)], [pw("12,00", 300.0, 41.0, 40.0, 12.0)]])
+    assert lines_text(r) == "Nome\tMario Rossi\r\nTotale\t12,00"
+    // Pezzi sovrapposti in orizzontale o di altezza molto diversa restano righe diverse
+    assert merge_rows([[pw("a", 0.0, 0.0, 50.0, 12.0)], [pw("b", 20.0, 4.0, 50.0, 12.0)]]).len() == 2
+    assert merge_rows([[pw("Grande", 0.0, 0.0, 90.0, 40.0)], [pw("b", 100.0, 10.0, 50.0, 12.0)]]).len() == 2
+    // Righe fitte ma distinte
+    assert lines_text(merge_rows([[pw("due", 0.0, 14.0, 30.0, 12.0)], [pw("uno", 0.0, 0.0, 30.0, 12.0)]])) == "uno\r\ndue"
+}

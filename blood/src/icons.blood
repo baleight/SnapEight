@@ -1,0 +1,211 @@
+/// Icone disegnate a runtime dai tracciati SVG di `symbols.blood`: comandi M L H V Q T C S Z, assoluti e relativi.
+namespace snap
+
+struct Svg { d: str, i: u64 = 0, cur: PointF = PointF {}, start: PointF = PointF {}, ctrl: PointF = PointF {}, bad: bool = false }
+
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+fn is_letter(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+fn Svg.skip(mut s: Svg) { while s.i < s.d.len() && (s.d.byte(s.i) <= 32 || s.d.byte(s.i) == 44) { s.i += 1 } }
+fn Svg.number(mut s: Svg) -> f32 {
+    s.skip()
+    let from = s.i
+    let n = s.d.len()
+    if s.i < n && (s.d.byte(s.i) == 45 || s.d.byte(s.i) == 43) { s.i += 1 }
+    while s.i < n && is_digit(s.d.byte(s.i)) { s.i += 1 }
+    if s.i < n && s.d.byte(s.i) == 46 {
+        s.i += 1
+        while s.i < n && is_digit(s.d.byte(s.i)) { s.i += 1 }
+    }
+    let text = svg_number_text(s.d[from..s.i].clone())
+    let v = std.num.parse_f64(text) catch { _ => {
+        s.bad = true
+        0.0
+    } }
+    v.to_f32()
+}
+/// "-.5" e "5." diventano "-0.5" e "5.0".
+fn svg_number_text(raw: str) -> str {
+    let s = raw.clone()
+    if s.starts_with("-.") { s = "-0${s[1..s.len()]}" } else if s.starts_with(".") { s = "0$s" }
+    if s.ends_with(".") { s = "${s}0" }
+    s
+}
+fn Svg.point(mut s: Svg, relative: bool) -> PointF {
+    let x = s.number()
+    let y = s.number()
+    if relative { pt(s.cur.x + x, s.cur.y + y) } else { pt(x, y) }
+}
+fn Svg.line_to(mut s: Svg, p: Path, end: PointF) needs { Gp } {
+    p.line(s.cur, end)
+    s.cur = end
+}
+fn Svg.quad_to(mut s: Svg, p: Path, c: PointF, end: PointF) needs { Gp } {
+    let a = s.cur
+    p.bezier(a, pt(a.x + (c.x - a.x) * 2.0 / 3.0, a.y + (c.y - a.y) * 2.0 / 3.0), pt(end.x + (c.x - end.x) * 2.0 / 3.0, end.y + (c.y - end.y) * 2.0 / 3.0), end)
+    s.ctrl = c
+    s.cur = end
+}
+fn Svg.reflected(s: Svg) -> PointF { pt(2.0 * s.cur.x - s.ctrl.x, 2.0 * s.cur.y - s.ctrl.y) }
+
+/// Il tracciato, o None se usa un comando non gestito o è scritto male.
+pub fn parse_symbol(data: str) -> Option<Path> needs { Gp } {
+    let p = Path.new()
+    // Riempimento "non zero", il predefinito degli SVG
+    p.winding()
+    let s = Svg { d: data.clone() }
+    let command: u8 = 32
+    let previous: u8 = 32
+    while !s.bad {
+        s.skip()
+        if s.i >= s.d.len() { break }
+        let b = s.d.byte(s.i)
+        if is_letter(b) {
+            command = b
+            s.i += 1
+            if b == 90 || b == 122 {
+                p.close()
+                s.cur = s.start
+                previous = 90
+                continue
+            }
+        } else if command == 32 {
+            s.bad = true
+            break
+        }
+        let rel = command >= 97
+        let op = if rel { command - 32 } else { command }
+        match op {
+            77 => {
+                s.cur = s.point(rel)
+                s.start = s.cur
+                p.start()
+                // Le coppie che seguono un "sposta" sono linee
+                command = if rel { 108 } else { 76 }
+            }
+            76 => {
+                let e = s.point(rel)
+                s.line_to(p, e)
+            }
+            72 => {
+                let x = s.number()
+                let e = pt(if rel { s.cur.x + x } else { x }, s.cur.y)
+                s.line_to(p, e)
+            }
+            86 => {
+                let y = s.number()
+                let e = pt(s.cur.x, if rel { s.cur.y + y } else { y })
+                s.line_to(p, e)
+            }
+            81 => {
+                let c = s.point(rel)
+                let e = s.point(rel)
+                s.quad_to(p, c, e)
+            }
+            84 => {
+                let c = if previous == 81 || previous == 84 { s.reflected() } else { s.cur }
+                let e = s.point(rel)
+                s.quad_to(p, c, e)
+            }
+            67 | 83 => {
+                let c1 = if op == 67 { s.point(rel) } else if previous == 67 || previous == 83 { s.reflected() } else { s.cur }
+                let c2 = s.point(rel)
+                let e = s.point(rel)
+                p.bezier(s.cur, c1, c2, e)
+                s.ctrl = c2
+                s.cur = e
+            }
+            _ => { s.bad = true }
+        }
+        previous = op
+    }
+    if s.bad {
+        p.free()
+        return .None
+    }
+    .Some(p)
+}
+
+/// Disegna un'icona dentro `box`; la griglia va da y = -960 (in alto) a y = 0 (in basso).
+pub fn paint_symbol(g: Gfx, data: str, area: RectF, color: u32) needs { Gp } {
+    let .Some(p) = parse_symbol(data) else { return }
+    let z = fmin(area.w, area.h) / 960.0
+    let m = 0u64
+    let _ = Gp.matrix(z, 0.0, 0.0, z, area.x, area.y + 960.0 * z, mut m)
+    let _ = Gp.path_transform(p.h, m)
+    let _ = Gp.matrix_delete(m)
+    let st = g.save()
+    g.smooth(true)
+    g.pixel(PIXEL_HIGH)
+    g.fill_path(color, p)
+    g.restore(st)
+    p.free()
+}
+pub fn symbol_bitmap(data: str, size: i32, color: u32, mirror: bool) -> Bmp needs { Gp } {
+    let b = Bmp.new(size, size)
+    let g = Gfx.of(b)
+    paint_symbol(g, data, rect(0, 0, size, size).f(), color)
+    g.free()
+    if mirror { let _ = Gp.image_flip(b.h, 4) }
+    b
+}
+
+pub fn tool_symbol(tool: i32) -> str {
+    match tool {
+        T_RECT => SYM_RECTANGLE, T_ELLIPSE | T_STEP => SYM_CIRCLE, T_LINE => SYM_LINE, T_ARROW => SYM_ARROW, T_POLYLINE => SYM_POLYLINE,
+        T_FREEHAND => SYM_GESTURE, T_TEXT => SYM_TITLE, T_BUBBLE => SYM_BUBBLE, T_HIGHLIGHT => SYM_HIGHLIGHTER, T_OBFUSCATE => SYM_BLUR,
+        T_MAGNIFIER => SYM_ZOOM_IN, T_BRACE => SYM_BRACES, T_STAMP => SYM_MOOD, T_CROP => SYM_CROP, T_CUTOUT => SYM_CUT, _ => SYM_SELECT,
+    }
+}
+/// L'icona di uno strumento; il numero di passo mostra il prossimo numero dentro il cerchio.
+pub fn paint_tool(g: Gfx, tool: i32, area: RectF, color: u32, step_label: str) needs { Gp, Win } {
+    paint_symbol(g, tool_symbol(tool), area, color)
+    if tool != T_STEP { return }
+    g.hint(HINT_AA_GRID)
+    let f = Font.new("Segoe UI", area.w * (if step_label.len() > 1 { 0.36 } else { 0.5 }), true, false)
+    let fmt = text_format(1, 1)
+    g.text(step_label, f, color, area, fmt)
+    let _ = Gp.format_delete(fmt)
+    f.free()
+}
+
+/// Il campione di un colore: quadrato con gli angoli arrotondati e un bordo sottile.
+pub fn paint_swatch(g: Gfx, area: RectF, color: u32, outline_only: bool) needs { Gp } {
+    let s = area.w
+    let r = rf(area.x + 0.5, area.y + 0.5, s - 1.0, s - 1.0)
+    let radius = s * 0.2
+    let st = g.save()
+    g.smooth(true)
+    let shape = Path.rounded(r, radius)
+    if alpha_of(color) == 0 {
+        g.fill_path(WHITE, shape)
+        let c = g.save()
+        g.clip_path(shape)
+        let red = Pen.new(rgb(229, 72, 77), fmax(1.5, s * 0.09))
+        g.line(red, pt(r.x, r.bottom()), pt(r.right(), r.y))
+        red.free()
+        g.restore(c)
+    } else if outline_only {
+        let w = s * 0.2
+        let inner = Path.rounded(r.inflate(-w / 2.0, -w / 2.0), fmax(1.0, radius - w / 2.0))
+        let pen = Pen.new(color, w)
+        g.stroke(pen, inner)
+        pen.free()
+        inner.free()
+    } else { g.fill_path(color, shape) }
+    let border = Pen.new(argb(120, 128, 128, 128), 1.0)
+    g.stroke(border, shape)
+    border.free()
+    shape.free()
+    g.restore(st)
+}
+
+test "every icon path is readable" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        for s in all_symbols() { assert parse_symbol(s).is_some() }
+        assert parse_symbol("M1 2A3 4").is_none()
+        assert parse_symbol("5 5").is_none()
+        let b = symbol_bitmap(SYM_RECTANGLE, 32, BLACK, false)
+        assert alpha_of(b.pixel(4, 16)) > 100 && alpha_of(b.pixel(16, 16)) == 0
+    }
+}

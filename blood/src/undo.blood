@@ -1,0 +1,50 @@
+/// Cronologia dell'editor: ogni passo tiene una copia dell'elenco degli oggetti; le bitmap solo se l'immagine cambia.
+namespace snap
+
+/// Lo stato dell'editor in un certo momento; la selezione è fatta di posizioni nell'elenco.
+pub struct Snap { items: Vec<Item>, sel: Vec<u64>, image: Bmp }
+/// Un passo annullabile. `key` unisce i passi consecutivi dello stesso tipo.
+pub struct Step { key: str, before: Snap, after: Snap }
+fn Step.changes_image(e: Step) -> bool { e.before.image != e.after.image }
+
+pub struct History { undo: Vec<Step> = [], redo: Vec<Step> = [], max_bytes: i64 = 268435456 }
+
+/// Aggiunge un passo; con la stessa chiave non vuota dell'ultimo lo unisce a quello. Restituisce le bitmap che non servono più.
+pub fn History.push(mut h: History, move e: Step, current: Bmp) -> Vec<Bmp> needs { Gp } {
+    let dead: Vec<Bmp> = []
+    for r in h.redo { if r.changes_image() && r.after.image != current { dead.push(r.after.image) } }
+    h.redo.clear()
+    let n = h.undo.len()
+    if n > 0 && !e.key.is_empty() && h.undo[n - 1].key == e.key && !e.changes_image() && !h.undo[n - 1].changes_image() {
+        h.undo[n - 1].after = move e.after
+        return dead
+    }
+    h.undo.push(move e)
+    let bytes: i64 = 0
+    for u in h.undo { if u.changes_image() { bytes += image_bytes(u.before.image) } }
+    while bytes > h.max_bytes && h.undo.len() > 1 {
+        let old = std.Vec.remove(mut h.undo, 0) catch { _ => break }
+        if !old.changes_image() { continue }
+        bytes -= image_bytes(old.before.image)
+        if old.before.image != current { dead.push(old.before.image) }
+    }
+    dead
+}
+fn image_bytes(b: Bmp) -> i64 needs { Gp } { 4 * b.w().to_i64() * b.ht().to_i64() }
+/// Chiude l'unione: il prossimo passo sarà separato anche se ha la stessa chiave.
+pub fn History.seal(mut h: History) {
+    let n = h.undo.len()
+    if n > 0 { h.undo[n - 1].key = "" }
+}
+pub fn History.back(mut h: History) -> Option<Snap> {
+    let e = h.undo.pop() catch { _ => return .None }
+    let s = e.before.clone()
+    h.redo.push(move e)
+    .Some(move s)
+}
+pub fn History.forward(mut h: History) -> Option<Snap> {
+    let e = h.redo.pop() catch { _ => return .None }
+    let s = e.after.clone()
+    h.undo.push(move e)
+    .Some(move s)
+}

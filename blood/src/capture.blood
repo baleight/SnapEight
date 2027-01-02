@@ -1,0 +1,378 @@
+/// Una cattura dall'inizio alla fine: congela i monitor, fa scegliere la regione (se serve), ritaglia e consegna alle destinazioni.
+namespace snap
+
+/// Una cattura in consegna: le destinazioni si eseguono una alla volta, e quelle che aspettano l'utente fermano le altre.
+pub struct Delivery { id: i64, img: Bmp, title: str = "", process: str = "", time: SystemTime = SystemTime {}, path: str = "", ids: Vec<str>, at: u64 = 0, ocr: bool = false }
+/// Un salvataggio avviato: `who` è chi lo ha chiesto (una consegna, o un editor se negativo).
+pub struct Saving { id: i64, who: i64, img: Bmp, background: Bmp = Bmp {}, items: Vec<Item> = [], step: i32 = 1, project: bool = false, name: str = "", path: str = "", png: bool = false }
+
+pub fn App.capture(mut a: App, mode: i32, arg: str, ocr: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.capturing { return }
+    a.capturing = true
+    a.mode = mode
+    a.arg = arg.clone()
+    a.ocr = ocr
+    a.hint("")
+    let delay = a.cfg.s.capture_delay_ms
+    if delay <= 0 { a.begin_capture() } else if delay < 1000 { let _ = Win.set_timer(a.main, 7, delay.to_u32(), 0) } else { a.start_countdown(delay) }
+}
+fn full_region(arg: str, v: Rect) -> Rect needs { Win } {
+    if arg == "all" { return v }
+    let s = screens()
+    if parse_int(arg) is .Some(n) { if n >= 1 && n.to_u64() <= s.len() { return s[n.to_u64() - 1] } }
+    screen_at(cursor_position())
+}
+pub fn App.begin_capture(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let from = now_ms()
+    let v = virtual_screen()
+    a.monitors = screens()
+    a.title_window = Win.get_foreground()
+    let s = a.cfg.s
+    let include = s.capture_mouse_pointer && !a.ocr
+    let screen = grab_screen(v)
+    let cursor = grab_cursor()
+    let grab_ms = now_ms() - from
+    if a.mode == C_LAST && (s.last_region ?? []).len() != 4 { a.mode = C_REGION }
+    let r = Rect {}
+    match a.mode {
+        C_FULL => r = full_region(if a.arg.is_empty() { if s.full_screen_mode == "All" { "all" } else { "mouse" } } else { a.arg.clone() }, v)
+        C_ACTIVE => {
+            if a.title_window != 0 { r = window_bounds(a.title_window) }
+            if r.empty() { r = screen_at(cursor_position()) }
+        }
+        C_LAST => {
+            let l = s.last_region ?? [0, 0, 0, 0]
+            r = rect(l[0], l[1], l[2], l[3])
+        }
+        _ => {
+            let o = Overlay.new(screen, v, windows_now(v), cursor, a.mode == C_WINDOW, include, s.show_magnifier, a.ocr, a.mode == C_SCROLL)
+            o.started = from
+            o.grab_ms = grab_ms
+            // A scorrimento un filo di trasparenza (254 su 255): i browser si fermano se una finestra opaca li copre
+            let ex: u32 = if a.mode == C_SCROLL { 0x080088 } else { 0x88 }
+            let h = make_window("SnapBlood", 0x80000000, ex, v, 0, a.id)
+            if a.mode == C_SCROLL { let _ = Win.set_layered(h, 0, 254, 2) }
+            o.h = h
+            a.overlay = [move o]
+            let _ = Win.show_window(h, 5)
+            let _ = Win.set_foreground(h)
+            let _ = Win.set_focus(h)
+            let _ = Win.update_window(h)
+            a.search_areas()
+            return
+        }
+    }
+    a.finish_capture(screen, v, r.cross(v), cursor, include)
+    screen.free()
+    cursor.img.free()
+}
+pub fn App.overlay_done(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let o = move (a.overlay.pop() ?? return)
+    let _ = Win.set_window_ptr(o.h, -21, 0)
+    let _ = Win.destroy_window(o.h)
+    if o.scroll {
+        let kept = ScrollArea {}
+        if o.done == 1 && o.picked.area is .Some(x) { kept = x }
+        a.stop_areas(kept.element)
+        if o.done == 1 {
+            let r = o.picked.r.cross(o.v)
+            let whole = o.picked.whole
+            o.free()
+            if r.empty() { a.capturing = false } else { a.start_scroll(r, kept, whole) }
+            return
+        }
+    }
+    if o.done != 1 {
+        o.free()
+        a.capturing = false
+        let _ = Win.set_timer(a.main, 2, 4000, 0)
+        return
+    }
+    let p = std.mem.replace(mut o.picked, Picked {})
+    a.ocr = p.ocr
+    if p.window != 0 { a.title_window = p.window } else if !o.scroll {
+        a.cfg.s.last_region = .Some([p.r.x, p.r.y, p.r.w, p.r.h])
+        a.cfg.save()
+    }
+    a.finish_capture(o.screen, o.v, p.r.cross(o.v), o.cursor, p.cursor && !p.ocr)
+    o.free()
+}
+fn App.finish_capture(mut a: App, screen: Dib, v: Rect, r: Rect, cursor: CursorShot, include: bool) needs { Win, Gp, Com, Disk, Sys } {
+    a.capturing = false
+    if r.empty() { return }
+    let view = screen.view_bmp()
+    let img = crop_screen(view, v, r, a.monitors, if include { cursor } else { CursorShot {} })
+    view.free()
+    let (title, process) = describe_window(a.title_window)
+    a.shutter()
+    log_info("Cattura ${command_name(a.mode)} ${r.w}x${r.h} da '$title'")
+    a.deliver(img, clean_title(title, a.cfg.s.title_cleanup_patterns), process)
+}
+/// Avvia la consegna; l'immagine diventa sua.
+pub fn App.deliver(mut a: App, img: Bmp, title: str, process: str) needs { Win, Gp, Com, Disk, Sys } {
+    let now = SystemTime {}
+    Win.local_time(mut now)
+    let id = a.new_id()
+    let ids: Vec<str> = if a.ocr { ["Ocr"] } else { a.cfg.s.destinations.clone() }
+    a.deliveries.push(Delivery { id, img, title: title.clone(), process: process.clone(), time: now, ids, ocr: a.ocr })
+    a.step(id)
+}
+fn App.delivery(a: App, id: i64) -> Option<u64> {
+    for i in 0..a.deliveries.len() { if a.deliveries[i].id == id { return .Some(i) } }
+    .None
+}
+/// Esegue le destinazioni rimaste finché una deve aspettare.
+pub fn App.step(mut a: App, id: i64) needs { Win, Gp, Com, Disk, Sys } {
+    while true {
+        let i = a.delivery(id) ?? return
+        if a.deliveries[i].at >= a.deliveries[i].ids.len() { break }
+        let what = a.deliveries[i].ids[a.deliveries[i].at].clone()
+        a.deliveries[i].at += 1
+        if a.export(i, what) { return }
+    }
+    let i = a.delivery(id) ?? return
+    let path = a.deliveries[i].path.clone()
+    let ocr = a.deliveries[i].ocr
+    a.deliveries[i].img.free()
+    let _ = try a.deliveries.remove(i)
+    // Al posto di una notifica si apre lo storico con la cattura in cima (non se si è aperto l'editor)
+    let edits = false
+    for d in a.cfg.s.destinations { if lower(d) == "editor" { edits = true } }
+    if !ocr && !edits && !path.is_empty() && same_path(parent_of(full_path(path)), full_path(a.cfg.output())) { a.show_history(path) }
+    let _ = Win.set_timer(a.main, 2, 4000, 0)
+}
+const PICKS: str = "Editor E,File S,SaveAs N,Clipboard C,Ocr T"
+/// Una destinazione; true se bisogna aspettare una risposta prima della prossima.
+fn App.export(mut a: App, i: u64, what: str) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let d = a.deliveries[i].img
+    let id = a.deliveries[i].id
+    match lower(what) {
+        "picker" => {
+            let items: Vec<MenuItem> = []
+            let n: i32 = 0
+            for p in PICKS.split(",") {
+                n += 1
+                items.push(menu_item(n, "&${p[p.len() - 1..p.len()].clone()}   ${t("dest.${p[0..p.len() - 2].clone()}")}"))
+            }
+            items.push(menu_sep())
+            items.push(menu_item(0, t("dest.cancel")))
+            a.todo.push(Todo { kind: M_MENU, tag: R_PICK, who: id, owner: a.main, items })
+            true
+        }
+        "editor" => {
+            let title = a.deliveries[i].title.clone()
+            let path = a.deliveries[i].path.clone()
+            a.open_editor(d.dup(), title, path, [], 1)
+            false
+        }
+        "file" => {
+            let name = a.default_name(a.deliveries[i])
+            a.save_to_folder(Saving { id: 0, who: id, img: d.dup(), name })
+            true
+        }
+        "saveas" => {
+            let name = a.default_name(a.deliveries[i])
+            a.save_as(Saving { id: 0, who: id, img: d.dup(), name })
+            true
+        }
+        "clipboard" => {
+            if !copy_image(a.main, d) {
+                log_error("Destinazione fallita: Clipboard")
+                a.balloon(t("dest.failed"), t("dest.Clipboard"), true)
+            }
+            false
+        }
+        "ocr" => a.start_ocr(id, d.dup())
+        _ => false
+    }
+}
+fn App.picked(mut a: App, id: i64, code: i32) needs { Win, Gp, Com, Disk, Sys } {
+    if code > 0 && a.delivery(id) is .Some(i) {
+        let n: i32 = 0
+        for p in PICKS.split(",") {
+            n += 1
+            if n == code { if a.export(i, p[0..p.len() - 2].clone()) { return } }
+        }
+    }
+    a.step(id)
+}
+fn App.default_name(a: App, d: Delivery) -> str needs { Win, Gp, Com, Disk, Sys } { a.capture_name(d.title, d.process, d.time, d.img.w(), d.img.ht()) }
+pub fn App.capture_name(a: App, title: str, process: str, time: SystemTime, w: i32, h: i32) -> str needs { Win, Gp, Com, Disk, Sys } {
+    expand_name(a.cfg.s.file_name_template, NameContext { time, title: title.clone(), process: process.clone(), w, h, counter: a.cfg.s.counter, user: user_name(), machine: computer_name() })
+}
+
+// ---- salvataggi ---------------------------------------------------------------------------------
+
+/// Salva senza chiedere, nella cartella e col nome delle impostazioni. L'immagine diventa del salvataggio.
+pub fn App.save_to_folder(mut a: App, move s: Saving) needs { Win, Gp, Com, Disk, Sys } {
+    let format = if s.png || s.project { "png" } else { normalize_format(a.cfg.s.format) }
+    s.path = inside_folder(a.cfg.output(), "${s.name}.$format")
+    s.id = a.new_id()
+    if file_exists(s.path) {
+        match a.cfg.s.file_exists {
+            "Number" => s.path = next_free_path(s.path)
+            "Ask" => {
+                a.ask(R_OVERWRITE, s.id, 0, tf("file.overwrite", [s.path.clone()]), ASK_YESNO)
+                a.saves.push(move s)
+                return
+            }
+            _ => {}
+        }
+    }
+    a.count_up()
+    a.write(move s)
+}
+fn App.count_up(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if uses_counter(a.cfg.s.file_name_template) {
+        a.cfg.s.counter += 1
+        a.cfg.save()
+    }
+}
+/// Salva su un file già deciso.
+pub fn App.write(mut a: App, move s: Saving) needs { Win, Gp, Com, Disk, Sys } {
+    let j = Job { kind: J_SAVE, hwnd: a.main, who: s.who, text: s.path.clone(), img: s.img, background: s.background, items: std.mem.take(mut s.items), n: if s.project { s.step } else { a.cfg.s.jpeg_quality }, project: s.project && extension(s.path) == ".png" }
+    if !s.project || !j.project { j.n = a.cfg.s.jpeg_quality }
+    let _ = start_job(move j)
+}
+fn App.take_saving(mut a: App, id: i64) -> Option<Saving> {
+    for i in 0..a.saves.len() { if a.saves[i].id == id { return try a.saves.remove(i) } }
+    .None
+}
+fn App.overwrite(mut a: App, id: i64, yes: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.take_saving(id) is .Some(got) {
+        let s = move got
+        if yes {
+            a.count_up()
+            a.write(move s)
+        } else { a.save_as(move s) }
+    }
+}
+pub fn App.save_as(mut a: App, move s: Saving) needs { Win, Gp, Com, Disk, Sys } {
+    s.id = a.new_id()
+    let format = normalize_format(a.cfg.s.format)
+    let at: u32 = 0
+    let formats = image_formats()
+    for i in 0..formats.len() { if formats[i] == format { at = i.to_u32() } }
+    let folder = a.cfg.output()
+    a.todo.push(Todo { kind: M_SAVE, tag: R_SAVE_AS, who: s.id, owner: a.owner_of(s.who), text: SAVE_FILTER, flags: at, files: [if dir_exists(folder) { folder } else { "" }, file_name(s.name)] })
+    a.saves.push(move s)
+}
+fn App.owner_of(a: App, _who: i64) -> u64 { 0 }
+fn App.save_named(mut a: App, id: i64, path: str) needs { Win, Gp, Com, Disk, Sys } {
+    if a.take_saving(id) is .Some(got) {
+        let s = move got
+        if path.is_empty() {
+            s.img.free()
+            s.background.free()
+            free_images(s.items)
+            a.saved(s.who, "")
+            return
+        }
+        s.path = path.clone()
+        a.write(move s)
+    }
+}
+fn App.save_done(mut a: App, j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    if j.ok {
+        log_info("Salvato ${j.text}")
+        if a.cfg.s.copy_path_to_clipboard { let _ = copy_text(a.main, j.text) }
+        a.saved(j.who, j.text)
+    } else {
+        log_error("Destinazione fallita: File ${j.text}")
+        a.balloon(t("dest.failed"), j.text, true)
+        a.saved(j.who, "")
+    }
+}
+/// Un salvataggio è finito (`path` vuoto: annullato o fallito).
+fn App.saved(mut a: App, who: i64, path: str) needs { Win, Gp, Com, Disk, Sys } {
+    if who == HISTORY_WHO {
+        if !a.hist.is_empty() && !path.is_empty() { a.hist_reload([path.clone()]) }
+        return
+    }
+    if who < 0 { return a.ed_saved(0 - who, path) }
+    if a.delivery(who) is .Some(i) {
+        if !path.is_empty() { a.deliveries[i].path = path.clone() }
+        a.step(who)
+    }
+}
+
+// ---- conto alla rovescia e suono ----------------------------------------------------------------
+
+fn App.start_countdown(mut a: App, ms: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let w = work_area_at(cursor_position())
+    a.countdown = make_window("SnapBlood", 0x80000000, 0x88, rect(w.right() - 220 - 24, w.bottom() - 90 - 24, 220, 90), 0, a.id)
+    a.count_end = now_ms() + ms.to_f64()
+    let _ = Win.show_window(a.countdown, 5)
+    let _ = Win.set_timer(a.main, 6, 100, 0)
+}
+fn App.end_countdown(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let _ = Win.kill_timer(a.main, 6)
+    let _ = Win.set_window_ptr(a.countdown, -21, 0)
+    let _ = Win.destroy_window(a.countdown)
+    a.countdown = 0
+}
+pub fn App.count_tick(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.countdown == 0 { return }
+    if now_ms() < a.count_end {
+        redraw(a.countdown)
+        return
+    }
+    a.end_countdown()
+    // La finestra del conto alla rovescia deve sparire dallo schermo prima della cattura
+    let _ = Win.set_timer(a.main, 7, 60, 0)
+}
+fn App.countdown_msg(mut a: App, m: u32, w: u64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    if m == 0x201 || (m == 0x100 && w == 27) {
+        a.end_countdown()
+        a.capturing = false
+        return .Some(0)
+    }
+    if m != 0x0F { return .None }
+    let p = PAINT {}
+    let dc = Win.begin_paint(a.countdown, mut p)
+    let d = Dib.new(220, 90)
+    let g = Gfx.dc(d.dc)
+    g.clear(rgb(32, 32, 32))
+    let left = std.f64.ceil((a.count_end - now_ms()) / 1000.0).to_i32()
+    let f = Font.new("Segoe UI", 22.0 * 96.0 / 72.0, true, false)
+    let fmt = text_format(1, 1)
+    g.hint(HINT_CLEARTYPE)
+    g.text(tf("capture.countdown", ["${imax(1, left)}"]), f, WHITE, rf(0.0, 0.0, 220.0, 90.0), fmt)
+    free_format(fmt)
+    f.free()
+    g.free()
+    let _ = Win.bitblt(dc, 0, 0, 220, 90, d.dc, 0, 0, 0x00CC0020)
+    d.free()
+    let _ = Win.end_paint(a.countdown, p)
+    .Some(0)
+}
+/// Suono breve di scatto, generato in memoria: due colpi di rumore che si spengono in fretta.
+fn App.shutter(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if !a.cfg.s.play_camera_sound { return }
+    if a.wave == 0 {
+        let n: u32 = 22050 * 90 / 1000
+        let b: Vec<u8> = []
+        put_all(mut b, std.bytes.of_str("RIFF"))
+        push_le32(mut b, 36 + n * 2)
+        put_all(mut b, std.bytes.of_str("WAVEfmt "))
+        push_le32(mut b, 16)
+        push_le32(mut b, 0x00010001)
+        push_le32(mut b, 22050)
+        push_le32(mut b, 44100)
+        push_le32(mut b, 0x00100002)
+        put_all(mut b, std.bytes.of_str("data"))
+        push_le32(mut b, n * 2)
+        let seed: u64 = 8
+        for i in 0..n {
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            let at = i.to_f64() / n.to_f64()
+            let env = std.f64.exp(0.0 - at * 30.0) + 0.8 * std.f64.exp(0.0 - std.f64.abs(at - 0.45) * 40.0)
+            let v = ((seed.to_f64() / 2147483648.0 * 2.0 - 1.0) * env * 9000.0).to_i32()
+            push_le16(mut b, (v & 0xFFFF).to_u32())
+        }
+        a.wave = Win.malloc(b.len())
+        let _ = Win.poke8(a.wave, b, b.len())
+    }
+    // Dalla memoria, senza aspettare la fine
+    let _ = Sys.play_sound(a.wave, 0, 7)
+}

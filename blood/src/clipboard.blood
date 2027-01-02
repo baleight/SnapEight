@@ -1,0 +1,139 @@
+/// Appunti: immagini (PNG + CF_DIBV5 con trasparenza), testo ed elenchi di file.
+namespace snap
+
+fn open_clip(h: u64) -> bool needs { Win, Sys } {
+    for _ in 0..5 {
+        if Sys.open_clipboard(h) != 0 { return true }
+        Win.sleep(60)
+    }
+    false
+}
+fn put_bytes(format: u32, d: [u8]) -> bool needs { Win, Sys } {
+    let g = Sys.global_alloc(2, d.len)
+    if g == 0 { return false }
+    let _ = Win.poke8(Sys.global_lock(g), d, d.len)
+    let _ = Sys.global_unlock(g)
+    Sys.set_clipboard(format, g) != 0
+}
+fn get_bytes(format: u32, limit: u64) -> Option<Vec<u8>> needs { Win, Sys } {
+    let g = Sys.get_clipboard(format)
+    if g == 0 { return .None }
+    let n = Sys.global_size(g)
+    if n == 0 || n > limit { return .None }
+    let out: Vec<u8> = Vec.filled(n, 0)
+    let _ = Win.peek8(mut out, Sys.global_lock(g), n)
+    let _ = Sys.global_unlock(g)
+    .Some(move out)
+}
+/// BITMAPV5HEADER (32 bit, maschera dell'alfa, sRGB) e pixel BGRA dal basso verso l'alto; i pixel del tutto trasparenti
+/// sono bianchi, così le app che ignorano l'alfa mostrano bianco invece di nero.
+pub fn build_dib_v5(b: Bmp) -> Vec<u8> needs { Win, Gp } {
+    let w = b.w()
+    let h = b.ht()
+    let n = w.to_u64() * 4 * h.to_u64()
+    let out: Vec<u8> = Vec.with_capacity<u8>(124 + n)
+    for v in [124u32, w.to_u32(), h.to_u32(), 0x200001, 3, n.to_u32(), 3780, 3780, 0, 0, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000, 0x73524742] { push_le32(mut out, v) }
+    while out.len() < 124 { out.push(0) }
+    out[108] = 4
+    let px = b.pixels()
+    for row in 0..h.to_u64() {
+        let at = (h.to_u64() - 1 - row) * w.to_u64()
+        for c in px.view_of()[at..at + w.to_u64()] { push_le32(mut out, if c >> 24 == 0 { 0x00FFFFFF } else { c }) }
+    }
+    out
+}
+pub fn copy_image(h: u64, b: Bmp) -> bool needs { Win, Gp, Sys, Disk } {
+    let .Some(png) = encode_png(b) else { return false }
+    let dib = build_dib_v5(b)
+    if !open_clip(h) {
+        log_error("Appunti occupati da un altro programma")
+        return false
+    }
+    let _ = Sys.empty_clipboard()
+    let ok = put_bytes(Sys.register_format(wide("PNG")), png) && put_bytes(17, dib)
+    let _ = Sys.close_clipboard()
+    log_info("Copiato negli appunti ${b.w()}x${b.ht()}")
+    ok
+}
+pub fn copy_text(h: u64, s: str) -> bool needs { Win, Sys } {
+    let d: Vec<u8> = []
+    for u in wide(s.replace("\r\n", "\n").replace("\n", "\r\n")) { push_le16(mut d, u.to_u32()) }
+    if !open_clip(h) { return false }
+    let _ = Sys.empty_clipboard()
+    let ok = put_bytes(13, d)
+    let _ = Sys.close_clipboard()
+    ok
+}
+/// Segna negli appunti che sono stati copiati oggetti dell'editor (gli oggetti restano nell'app).
+pub fn copy_marker(h: u64) -> bool needs { Win, Sys } {
+    if !open_clip(h) { return false }
+    let _ = Sys.empty_clipboard()
+    let ok = put_bytes(Sys.register_format(wide("SnapBlood.Items")), [49])
+    let _ = Sys.close_clipboard()
+    ok
+}
+pub fn has_marker() -> bool needs { Sys } { Sys.has_format(Sys.register_format(wide("SnapBlood.Items"))) != 0 }
+pub fn clipboard_text(h: u64) -> Option<str> needs { Win, Sys } {
+    if Sys.has_format(13) == 0 || !open_clip(h) { return .None }
+    let d = get_bytes(13, 64000000)
+    let _ = Sys.close_clipboard()
+    let .Some(b) = d else { return .None }
+    let w: Vec<u16> = []
+    for i in 0..b.len() / 2 { w.push(b[i * 2].to_u16() | (b[i * 2 + 1].to_u16() << 8)) }
+    .Some(from_utf16(w))
+}
+/// I percorsi di un elenco di file (appunti o trascinamento).
+pub fn dropped_files(drop: u64) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    let none: Vec<u16> = [0]
+    let n = Sys.drag_query(drop, 0xFFFFFFFF, mut none, 0)
+    for i in 0..n {
+        let b: Vec<u16> = Vec.filled(1024, 0)
+        let _ = Sys.drag_query(drop, i, mut b, 1024)
+        out.push(from_utf16(b))
+    }
+    out
+}
+pub fn clipboard_files(h: u64) -> Vec<str> needs { Win, Sys } {
+    if Sys.has_format(15) == 0 || !open_clip(h) { return [] }
+    let d = Sys.get_clipboard(15)
+    let out = if d == 0 { [] } else { dropped_files(d) }
+    let _ = Sys.close_clipboard()
+    out
+}
+pub fn image_files(list: [str]) -> Vec<str> needs { Disk } {
+    let out: Vec<str> = []
+    for f in list { if is_image_file(f) && file_exists(f) { out.push(f.clone()) } }
+    out
+}
+pub fn clipboard_image(h: u64) -> Option<Bmp> needs { Win, Gp, Sys, Disk } {
+    let fmt = Sys.register_format(wide("PNG"))
+    if Sys.has_format(fmt) != 0 && open_clip(h) {
+        let d = get_bytes(fmt, MAX_STREAM)
+        let _ = Sys.close_clipboard()
+        if d is .Some(b) { if load_image(b) is .Some(i) { return .Some(i) } }
+    }
+    if Sys.has_format(2) != 0 && open_clip(h) {
+        let b = Bmp {}
+        let hb = Sys.get_clipboard(2)
+        if hb != 0 { let _ = Gp.bmp_hbitmap(hb, 0, mut b.h) }
+        let out = if b.ok() && size_ok(b.w(), b.ht()) { to_argb(b) } else { Bmp {} }
+        b.free()
+        let _ = Sys.close_clipboard()
+        if out.ok() { return .Some(out) }
+    }
+    for f in image_files(clipboard_files(h)) { if load_image_file(f) is .Some(i) { return .Some(i) } }
+    .None
+}
+
+test "dib for the clipboard" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        let b = Bmp.from_pixels(2, 2, [0xFF112233, 0x00000000, 0x80445566, 0xFFFFFFFF])
+        let d = build_dib_v5(b)
+        assert d.len() == 124 + 16 && d[0] == 124 && d[14] == 32 && d[16] == 3
+        // Prima riga del DIB = ultima dell'immagine
+        assert d[124] == 0x66 && d[127] == 0x80 && d[132] == 0x33 && d[135] == 0xFF
+        assert d[136] == 255 && d[139] == 0
+    }
+}

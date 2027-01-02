@@ -1,0 +1,201 @@
+/// Emoji a colori con Direct2D e DirectWrite (GDI+ le disegna in bianco e nero). Le interfacce COM si chiamano dalla vtable.
+namespace snap
+
+pub struct Emoji { d2d: u64 = 0, dwrite: u64 = 0, target: u64 = 0, failed: bool = false }
+
+@derive(Copy) @repr(C) struct TargetProps { kind: i32 = 1, format: i32 = 87, alpha: i32 = 1, dx: f32 = 0.0, dy: f32 = 0.0, usage: i32 = 0, level: i32 = 0 }
+@derive(Copy) @repr(C) struct ColorF { r: f32 = 0.0, g: f32 = 0.0, b: f32 = 0.0, a: f32 = 0.0 }
+@derive(Copy) @repr(C) struct EdgesF { l: f32 = 0.0, t: f32 = 0.0, r: f32 = 0.0, b: f32 = 0.0 }
+
+/// Chiamate indirette ai metodi COM: il primo argomento è l'indirizzo della funzione, il secondo l'oggetto.
+pub extern service Com {
+    @indirect fn call0(fp: u64, this: u64) -> i32
+    @indirect fn call_i(fp: u64, this: u64, a: i32) -> i32
+    @indirect fn call_p(fp: u64, this: u64, a: u64) -> i32
+    @indirect fn call_pp(fp: u64, this: u64, a: u64, b: u64) -> i32
+    @indirect fn call_out(fp: u64, this: u64, mut out: u64) -> i32
+    @indirect fn call_p_out(fp: u64, this: u64, a: u64, mut out: u64) -> i32
+    @indirect fn query(fp: u64, this: u64, iid: Guid, mut out: u64) -> i32
+    @indirect fn bind_handler(fp: u64, this: u64, ctx: u64, handler: Guid, iid: Guid, mut out: u64) -> i32
+    @indirect fn d2d_factory(fp: u64, kind: i32, iid: Guid, opt: u64, mut out: u64) -> i32
+    @indirect fn dwrite_factory(fp: u64, kind: i32, iid: Guid, mut out: u64) -> i32
+    @indirect fn dc_target(fp: u64, this: u64, p: TargetProps, mut out: u64) -> i32
+    @indirect fn text_format(fp: u64, this: u64, @ptr family: [u16], coll: u64, weight: i32, style: i32, stretch: i32, size: f32, @ptr locale: [u16], mut out: u64) -> i32
+    @indirect fn bind_dc(fp: u64, this: u64, dc: u64, r: RECT) -> i32
+    @indirect fn clear(fp: u64, this: u64, c: ColorF) -> i32
+    @indirect fn solid(fp: u64, this: u64, c: ColorF, props: u64, mut out: u64) -> i32
+    @indirect fn draw_text(fp: u64, this: u64, @ptr s: [u16], n: u32, fmt: u64, r: EdgesF, brush: u64, opt: i32, mode: i32) -> i32
+    // WinRT
+    @indirect fn rt_init(fp: u64, kind: i32) -> i32
+    @indirect fn rt_done(fp: u64)
+    @indirect fn rt_factory(fp: u64, name: u64, iid: Guid, mut out: u64) -> i32
+    @indirect fn hs_create(fp: u64, @ptr s: [u16], n: u32, mut out: u64) -> i32
+    @indirect fn hs_raw(fp: u64, h: u64, mut n: u32) -> u64
+    @indirect fn hs_free(fp: u64, h: u64) -> i32
+    @indirect fn get32(fp: u64, this: u64, mut out: u32) -> i32
+    @indirect fn get_at(fp: u64, this: u64, i: u32, mut out: u64) -> i32
+    @indirect fn get_rect(fp: u64, this: u64, mut out: RectF) -> i32
+    @indirect fn p_get32(fp: u64, this: u64, p: u64, mut out: u32) -> i32
+    @indirect fn n_out(fp: u64, this: u64, n: u32, mut out: u64) -> i32
+    @indirect fn put32(fp: u64, this: u64, n: u32) -> i32
+    @indirect fn bitmap_from(fp: u64, this: u64, buffer: u64, format: i32, w: i32, h: i32, alpha: i32, mut out: u64) -> i32
+    // ONNX Runtime: ogni chiamata restituisce uno stato, 0 se è andata bene
+    @indirect fn call_p_free(fp: u64, allocator: u64, p: u64) -> u64
+    @indirect fn ort_base(fp: u64) -> u64
+    @indirect fn ort_api(fp: u64, version: u32) -> u64
+    @indirect fn ort_text(fp: u64, status: u64) -> u64
+    @indirect fn ort_free(fp: u64, p: u64)
+    @indirect fn ort_env(fp: u64, level: i32, @ptr id: [u8], mut out: u64) -> u64
+    @indirect fn ort_memory(fp: u64, kind: i32, mem: i32, mut out: u64) -> u64
+    @indirect fn ort_out(fp: u64, mut out: u64) -> u64
+    @indirect fn ort_set(fp: u64, p: u64, v: i32) -> u64
+    @indirect fn ort_session(fp: u64, env: u64, @ptr data: [u8], n: u64, options: u64, mut out: u64) -> u64
+    @indirect fn ort_name(fp: u64, session: u64, i: u64, allocator: u64, mut out: u64) -> u64
+    @indirect fn ort_tensor(fp: u64, memory: u64, @ptr data: [f32], bytes: u64, @ptr dims: [i64], n: u64, kind: i32, mut out: u64) -> u64
+    @indirect fn ort_run(fp: u64, session: u64, options: u64, @ptr names: [u64], @ptr inputs: [u64], n: u64, @ptr outputs: [u64], m: u64, mut out: u64) -> u64
+    @indirect fn ort_get(fp: u64, p: u64, mut out: u64) -> u64
+    @indirect fn ort_dims(fp: u64, info: u64, @ptr mut out: [i64], n: u64) -> u64
+    // UI Automation
+    @indirect fn ui_cached(fp: u64, this: u64, what: i32, mut out: Variant) -> i32
+    @indirect fn ui_condition(fp: u64, this: u64, what: i32, v: Variant, mut out: u64) -> i32
+    @indirect fn ui_find(fp: u64, this: u64, scope: i32, cond: u64, cache: u64, mut out: u64) -> i32
+    @indirect fn ui_rect(fp: u64, this: u64, v: Variant, mut out: RECT) -> i32
+    @indirect fn ui_clear(fp: u64, v: Variant) -> i32
+    @indirect fn ui_pattern(fp: u64, this: u64, what: i32, iid: Guid, mut out: u64) -> i32
+    @indirect fn ui_number(fp: u64, this: u64, mut out: f64) -> i32
+    @indirect fn ui_scroll(fp: u64, this: u64, x: f64, y: f64) -> i32
+    // bcrypt
+    @indirect fn bc_hash(fp: u64, alg: u64, key: u64, key_n: u32, @ptr data: [u8], n: u32, @ptr mut out: [u8], m: u32) -> i32
+    @indirect fn bc_open(fp: u64, mut out: u64, @ptr id: [u16], provider: u64, flags: u32) -> i32
+    @indirect fn bc_import(fp: u64, alg: u64, wrap: u64, @ptr kind: [u16], mut out: u64, @ptr blob: [u8], n: u32, flags: u32) -> i32
+    @indirect fn bc_verify(fp: u64, key: u64, pad: u64, @ptr hash: [u8], n: u32, @ptr sig: [u8], m: u32, flags: u32) -> i32
+    @indirect fn bc_free(fp: u64, key: u64) -> i32
+    @indirect fn bc_close(fp: u64, alg: u64, flags: u32) -> i32
+    // WinHTTP
+    @indirect fn http_open(fp: u64, @ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64
+    @indirect fn http_times(fp: u64, h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32
+    @indirect fn http_connect(fp: u64, h: u64, @ptr host: [u16], port: u16, zero: u32) -> u64
+    @indirect fn http_request(fp: u64, h: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referrer: u64, accept: u64, flags: u32) -> u64
+    @indirect fn http_send(fp: u64, h: u64, @ptr headers: [u16], n: u32, body: u64, body_n: u32, total: u32, ctx: u64) -> i32
+    @indirect fn http_receive(fp: u64, h: u64, zero: u64) -> i32
+    @indirect fn http_number(fp: u64, h: u64, what: u32, name: u64, mut out: u32, mut n: u32, index: u64) -> i32
+    @indirect fn http_read(fp: u64, h: u64, @ptr mut out: [u8], n: u32, mut got: u32) -> i32
+    @indirect fn http_close(fp: u64, h: u64) -> i32
+}
+/// L'indirizzo del metodo n di un oggetto COM.
+pub fn method(obj: u64, n: u64) -> u64 needs { Win } {
+    let table = 0u64
+    let _ = Win.peek64(mut table, obj, 8)
+    let f = 0u64
+    let _ = Win.peek64(mut f, table + n * 8, 8)
+    f
+}
+pub fn com_release(obj: u64) needs { Win, Com } { if obj != 0 { let _ = Com.call0(method(obj, 2), obj) } }
+/// Una funzione di una DLL di sistema (solo da System32), o 0.
+pub fn system_proc(dll: str, name: std.ffi.CStr) -> u64 needs { Win } {
+    let m = Win.load_library(wide(dll), 0, 0x800)
+    if m == 0 { 0 } else { Win.proc_address(m, name) }
+}
+
+fn Emoji.ready(mut e: Emoji) -> bool needs { Win, Com } {
+    if e.target != 0 { return true }
+    let make2d = system_proc("d2d1.dll", c"D2D1CreateFactory")
+    let makew = system_proc("dwrite.dll", c"DWriteCreateFactory")
+    if make2d == 0 || makew == 0 { return false }
+    if Com.d2d_factory(make2d, 1, guid(0x06152247, 0x465a6f50, 0x8b114592, 0x07603bfd), 0, mut e.d2d) < 0 { return false }
+    if Com.dwrite_factory(makew, 0, guid(0xb859ee5a, 0x4b5bd838, 0xdc1ae8a2, 0x48db937d), mut e.dwrite) < 0 { return false }
+    // Rendering software su un DC: per poche emoji piccole è più rapido che avviare la GPU
+    Com.dc_target(method(e.d2d, 16), e.d2d, TargetProps {}, mut e.target) >= 0
+}
+
+/// Un'immagine in memoria su cui disegnano GDI e Direct2D: pixel a 32 bit dall'alto in basso.
+@derive(Copy) pub struct Dib { dc: u64 = 0, bitmap: u64 = 0, old: u64 = 0, bits: u64 = 0, w: i32 = 0, h: i32 = 0 }
+pub fn Dib.new(w: i32, h: i32) -> Dib needs { Win } {
+    let screen = Win.get_dc(0)
+    let dc = Win.create_dc(screen)
+    let _ = Win.release_dc(0, screen)
+    let bits = 0u64
+    let b = Win.create_dib(dc, BitmapHeader { w, h: 0 - h }, 0, mut bits, 0, 0)
+    Dib { dc, bitmap: b, old: Win.select_object(dc, b), bits, w, h }
+}
+pub fn Dib.free(d: Dib) needs { Win } {
+    if d.dc == 0 { return }
+    let _ = Win.select_object(d.dc, d.old)
+    let _ = Win.delete_object(d.bitmap)
+    let _ = Win.delete_dc(d.dc)
+}
+
+fn Emoji.render(mut e: Emoji, text: str, size: i32) -> Option<Bmp> needs { Win, Gp, Com, Disk } {
+    if !e.ready() { return .None }
+    let side = size.to_f32()
+    let fmt = 0u64
+    if Com.text_format(method(e.dwrite, 15), e.dwrite, wide("Segoe UI Emoji"), 0, 400, 0, 5, side * 0.74, wide(""), mut fmt) < 0 { return .None }
+    let _ = Com.call_i(method(fmt, 3), fmt, 2)
+    let _ = Com.call_i(method(fmt, 4), fmt, 2)
+    let _ = Com.call_i(method(fmt, 5), fmt, 1)
+    let d = Dib.new(size, size)
+    let t = e.target
+    let ok = Com.bind_dc(method(t, 57), t, d.dc, RECT { r: size, b: size }) >= 0
+    if ok {
+        let _ = Com.call0(method(t, 48), t)
+        let _ = Com.call_i(method(t, 34), t, 2)
+        let _ = Com.clear(method(t, 47), t, ColorF {})
+        let brush = 0u64
+        if Com.solid(method(t, 8), t, ColorF { a: 1.0 }, 0, mut brush) >= 0 {
+            let w = utf16(text)
+            let _ = Com.draw_text(method(t, 27), t, w, w.len().to_u32(), fmt, EdgesF { r: side, b: side }, brush, 4, 0)
+        }
+        ok = Com.call_pp(method(t, 49), t, 0, 0) >= 0
+        com_release(brush)
+    }
+    com_release(fmt)
+    let out = Bmp {}
+    if ok {
+        let _ = Win.gdi_flush()
+        // Pixel con alfa premoltiplicato: la bitmap prima vede la memoria del DIB, poi se ne fa una copia propria
+        let b = 0u64
+        let _ = Gp.bmp(size, size, 0, 0xE200B, 0, mut b)
+        let ld = LockData {}
+        if Gp.bmp_lock(b, rect(0, 0, size, size), 2, 0xE200B, mut ld) == 0 {
+            let n = (size * 4).to_u64()
+            for y in 0..size.to_u64() { let _ = Win.copy_memory(ld.scan0 + y * ld.stride.to_u64(), d.bits + y * n, n) }
+            let _ = Gp.bmp_unlock(b, ld)
+        }
+        out = Bmp { h: b }
+    }
+    d.free()
+    if out.ok() { .Some(out) } else { .None }
+}
+
+/// L'emoji a colori, alla dimensione arrotondata per eccesso a 32, 64, 128, 256 o 512 px. None se Direct2D non c'è.
+pub fn Cache.emoji_bitmap(mut c: Cache, text: str, pixels: f32) -> Option<Bmp> needs { Win, Gp, Com, Disk } {
+    let size: i32 = 32
+    while size.to_f32() < pixels && size < 512 { size *= 2 }
+    let key = "e:$size:$text"
+    if c.picture(key) is .Some(b) { return .Some(b) }
+    if c.emoji.failed { return .None }
+    let made: Option<Bmp> = emoji_render(mut c.emoji, text, size)
+    let .Some(b) = made else {
+        c.emoji.failed = true
+        return .None
+    }
+    c.pictures.push(PictureEntry { key, img: b })
+    .Some(b)
+}
+fn emoji_render(mut e: Emoji, text: str, size: i32) -> Option<Bmp> needs { Win, Gp, Com, Disk } { e.render(text, size) }
+pub fn Cache.picture(c: Cache, key: str) -> Option<Bmp> {
+    for p in c.pictures { if p.key == key { return .Some(p.img) } }
+    .None
+}
+
+test "emoji have colours" {
+    provide { std.Unsafe, Win, Gp, Com, Disk } {
+        assert gdiplus_start()
+        let c = Cache {}
+        let .Some(b) = c.emoji_bitmap("😀", 60.0) else { assert false
+            return }
+        assert b.w() == 64
+        let p = b.pixel(32, 40)
+        assert alpha_of(p) > 200 && red_of(p) != blue_of(p)
+    }
+}

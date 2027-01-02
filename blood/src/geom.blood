@@ -1,0 +1,259 @@
+/// Punti, rettangoli e calcoli geometrici dell'editor, senza interfaccia.
+namespace snap
+
+@derive(Copy, Eq, Show) @repr(C) pub struct PointF { x: f32 = 0.0, y: f32 = 0.0 }
+@derive(Copy, Eq, Show) @repr(C) pub struct RectF { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+@derive(Copy, Eq, Show) @repr(C) pub struct Point { x: i32 = 0, y: i32 = 0 }
+@derive(Copy, Eq, Show) @repr(C) pub struct Rect { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
+
+pub fn imin(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+pub fn imax(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+pub fn iabs(a: i32) -> i32 { if a < 0 { 0 - a } else { a } }
+/// Come Math.Clamp, ma con limiti rovesciati vince il minimo.
+pub fn iclamp(v: i32, lo: i32, hi: i32) -> i32 { imax(lo, imin(v, hi)) }
+pub fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn fclamp(v: f32, lo: f32, hi: f32) -> f32 { fmax(lo, fmin(v, hi)) }
+pub fn fsign(v: f32) -> f32 { if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 } }
+/// Math.Round di .NET: i mezzi vanno al pari.
+pub fn iround(v: f32) -> i32 { std.f32.round_ties_even(v).to_i32() }
+pub fn ifloor(v: f32) -> i32 { std.f32.floor(v).to_i32() }
+pub fn iceil(v: f32) -> i32 { std.f32.ceil(v).to_i32() }
+
+pub fn pt(x: f32, y: f32) -> PointF { PointF { x, y } }
+pub fn rf(x: f32, y: f32, w: f32, h: f32) -> RectF { RectF { x, y, w, h } }
+pub fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect { Rect { x, y, w, h } }
+
+pub fn RectF.right(r: RectF) -> f32 { r.x + r.w }
+pub fn RectF.bottom(r: RectF) -> f32 { r.y + r.h }
+pub fn RectF.center(r: RectF) -> PointF { pt(r.x + r.w / 2.0, r.y + r.h / 2.0) }
+pub fn RectF.ltrb(l: f32, t: f32, r: f32, b: f32) -> RectF { rf(l, t, r - l, b - t) }
+pub fn RectF.inflate(r: RectF, dx: f32, dy: f32) -> RectF { rf(r.x - dx, r.y - dy, r.w + dx * 2.0, r.h + dy * 2.0) }
+pub fn RectF.offset(r: RectF, dx: f32, dy: f32) -> RectF { rf(r.x + dx, r.y + dy, r.w, r.h) }
+pub fn RectF.has(r: RectF, p: PointF) -> bool { r.x <= p.x && p.x < r.x + r.w && r.y <= p.y && p.y < r.y + r.h }
+pub fn RectF.hits(a: RectF, b: RectF) -> bool { b.x < a.x + a.w && a.x < b.x + b.w && b.y < a.y + a.h && a.y < b.y + b.h }
+pub fn RectF.include(r: RectF, p: PointF) -> RectF { RectF.ltrb(fmin(r.x, p.x), fmin(r.y, p.y), fmax(r.right(), p.x), fmax(r.bottom(), p.y)) }
+pub fn RectF.join(a: RectF, b: RectF) -> RectF { RectF.ltrb(fmin(a.x, b.x), fmin(a.y, b.y), fmax(a.right(), b.right()), fmax(a.bottom(), b.bottom())) }
+/// L'intersezione; rettangolo vuoto se non si toccano.
+pub fn RectF.cross(a: RectF, b: RectF) -> RectF {
+    let l = fmax(a.x, b.x)
+    let t = fmax(a.y, b.y)
+    let r = fmin(a.right(), b.right())
+    let d = fmin(a.bottom(), b.bottom())
+    if r >= l && d >= t { RectF.ltrb(l, t, r, d) } else { RectF {} }
+}
+pub fn RectF.normal(r: RectF) -> RectF { from_corners(pt(r.x, r.y), pt(r.right(), r.bottom())) }
+pub fn RectF.scale(r: RectF, z: f32) -> RectF { rf(r.x * z, r.y * z, r.w * z, r.h * z) }
+/// Rectangle.Round di .NET: arrotonda posizione e misure separatamente.
+pub fn RectF.round(r: RectF) -> Rect { rect(iround(r.x), iround(r.y), iround(r.w), iround(r.h)) }
+
+pub fn Rect.right(r: Rect) -> i32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> i32 { r.y + r.h }
+pub fn Rect.ltrb(l: i32, t: i32, r: i32, b: i32) -> Rect { rect(l, t, r - l, b - t) }
+pub fn Rect.empty(r: Rect) -> bool { r.w <= 0 || r.h <= 0 }
+pub fn Rect.has(r: Rect, p: Point) -> bool { r.x <= p.x && p.x < r.x + r.w && r.y <= p.y && p.y < r.y + r.h }
+pub fn Rect.covers(a: Rect, b: Rect) -> bool { a.x <= b.x && b.right() <= a.right() && a.y <= b.y && b.bottom() <= a.bottom() }
+pub fn Rect.hits(a: Rect, b: Rect) -> bool { b.x < a.right() && a.x < b.right() && b.y < a.bottom() && a.y < b.bottom() }
+pub fn Rect.inflate(r: Rect, dx: i32, dy: i32) -> Rect { rect(r.x - dx, r.y - dy, r.w + dx * 2, r.h + dy * 2) }
+pub fn Rect.offset(r: Rect, dx: i32, dy: i32) -> Rect { rect(r.x + dx, r.y + dy, r.w, r.h) }
+pub fn Rect.cross(a: Rect, b: Rect) -> Rect {
+    let l = imax(a.x, b.x)
+    let t = imax(a.y, b.y)
+    let r = imin(a.right(), b.right())
+    let d = imin(a.bottom(), b.bottom())
+    if r > l && d > t { Rect.ltrb(l, t, r, d) } else { Rect {} }
+}
+pub fn Rect.join(a: Rect, b: Rect) -> Rect { Rect.ltrb(imin(a.x, b.x), imin(a.y, b.y), imax(a.right(), b.right()), imax(a.bottom(), b.bottom())) }
+pub fn Rect.f(r: Rect) -> RectF { rf(r.x.to_f32(), r.y.to_f32(), r.w.to_f32(), r.h.to_f32()) }
+
+pub fn from_corners(a: PointF, b: PointF) -> RectF { RectF.ltrb(fmin(a.x, b.x), fmin(a.y, b.y), fmax(a.x, b.x), fmax(a.y, b.y)) }
+pub fn distance(a: PointF, b: PointF) -> f32 { std.f32.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) }
+
+/// Il punto più vicino a `p` su una retta che parte da `origin` con angolo multiplo di 15°.
+pub fn snap_angle(origin: PointF, p: PointF) -> PointF {
+    let dx = p.x - origin.x
+    let dy = p.y - origin.y
+    let length = std.f32.sqrt(dx * dx + dy * dy)
+    if length < 0.001 { return p }
+    let step: f32 = std.f32.PI / 12.0
+    let angle = std.f32.round_ties_even(std.f32.atan2(dy, dx) / step) * step
+    pt(origin.x + std.f32.cos(angle) * length, origin.y + std.f32.sin(angle) * length)
+}
+
+/// Porta un punto dal rettangolo `a` alla stessa posizione relativa in `b`.
+pub fn rescale(p: PointF, a: RectF, b: RectF) -> PointF {
+    let fx: f32 = if a.w < 0.001 { 0.5 } else { (p.x - a.x) / a.w }
+    let fy: f32 = if a.h < 0.001 { 0.5 } else { (p.y - a.y) / a.h }
+    pt(b.x + fx * b.w, b.y + fy * b.h)
+}
+
+/// Il rettangolo dopo aver trascinato una maniglia (0 TL, 1 T, 2 TR, 3 R, 4 BR, 5 B, 6 BL, 7 L) nel punto `p`.
+pub fn resize_box(start: RectF, handle: i32, p: PointF, keep_ratio: bool, from_center: bool) -> RectF {
+    let l = start.x
+    let t = start.y
+    let r = start.right()
+    let b = start.bottom()
+    let left = handle == 0 || handle == 6 || handle == 7
+    let right = handle == 2 || handle == 3 || handle == 4
+    let top = handle == 0 || handle == 1 || handle == 2
+    let bottom = handle == 4 || handle == 5 || handle == 6
+    if left { l = p.x }
+    if right { r = p.x }
+    if top { t = p.y }
+    if bottom { b = p.y }
+    let c = start.center()
+    if keep_ratio && start.w > 0.001 && start.h > 0.001 {
+        let ratio = start.w / start.h
+        let w = std.f32.abs(r - l)
+        let h = std.f32.abs(b - t)
+        let corner = (left || right) && (top || bottom)
+        let by_width = if corner { w / ratio > h } else { left || right }
+        if by_width { h = w / ratio } else { w = h * ratio }
+        let sx: f32 = if r - l < 0.0 { -1.0 } else { 1.0 }
+        let sy: f32 = if b - t < 0.0 { -1.0 } else { 1.0 }
+        if left { l = r - sx * w } else if right { r = l + sx * w } else {
+            l = c.x - w / 2.0
+            r = c.x + w / 2.0
+        }
+        if top { t = b - sy * h } else if bottom { b = t + sy * h } else {
+            t = c.y - h / 2.0
+            b = c.y + h / 2.0
+        }
+    }
+    if from_center {
+        let hw = fmax(std.f32.abs(l - c.x), std.f32.abs(r - c.x))
+        let hh = fmax(std.f32.abs(t - c.y), std.f32.abs(b - c.y))
+        if !left && !right && !keep_ratio { hw = start.w / 2.0 }
+        if !top && !bottom && !keep_ratio { hh = start.h / 2.0 }
+        l = c.x - hw
+        r = c.x + hw
+        t = c.y - hh
+        b = c.y + hh
+    }
+    from_corners(pt(l, t), pt(r, b))
+}
+
+/// Il contorno di una freccia piena da `a` a `b`: semilarghezze del corpo, semilarghezza e lunghezza delle punte.
+pub fn arrow_polygon(a: PointF, b: PointF, half_a: f32, half_b: f32, head_half0: f32, head_length0: f32, head_a: bool, head_b: bool) -> Vec<PointF> {
+    let out: Vec<PointF> = []
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let length = std.f32.sqrt(dx * dx + dy * dy)
+    if length < 0.01 { return out }
+    let ux = dx / length
+    let uy = dy / length
+    let head_half = head_half0
+    let head_length = head_length0
+    // Le punte non possono essere più lunghe della freccia
+    let room: f32 = (if head_a && head_b { length / 2.0 } else { length }) * 0.9
+    if head_length > room {
+        head_half = head_half * room / head_length
+        head_length = room
+    }
+    let at = ArrowAxis { ux, uy }
+    if head_a {
+        out.push(a)
+        out.push(at.at(a, head_length, head_half))
+        out.push(at.at(a, head_length, fmin(half_a, head_half)))
+    } else { out.push(at.at(a, 0.0, half_a)) }
+    if head_b {
+        out.push(at.at(b, -head_length, fmin(half_b, head_half)))
+        out.push(at.at(b, -head_length, head_half))
+        out.push(b)
+        out.push(at.at(b, -head_length, -head_half))
+        out.push(at.at(b, -head_length, -fmin(half_b, head_half)))
+    } else {
+        out.push(at.at(b, 0.0, half_b))
+        out.push(at.at(b, 0.0, -half_b))
+    }
+    if head_a {
+        out.push(at.at(a, head_length, -fmin(half_a, head_half)))
+        out.push(at.at(a, head_length, -head_half))
+    } else { out.push(at.at(a, 0.0, -half_a)) }
+    out
+}
+@derive(Copy) struct ArrowAxis { ux: f32, uy: f32 }
+fn ArrowAxis.at(s: ArrowAxis, o: PointF, along: f32, across: f32) -> PointF {
+    pt(o.x + s.ux * along - s.uy * across, o.y + s.uy * along + s.ux * across)
+}
+
+/// Le due tangenti esterne a due cerchi: A1, B1, B2, A2. None se un cerchio contiene l'altro.
+pub fn circle_tangents(c1: PointF, r1: f32, c2: PointF, r2: f32) -> Option<[PointF; 4]> {
+    let dx = c2.x - c1.x
+    let dy = c2.y - c1.y
+    let d = std.f32.sqrt(dx * dx + dy * dy)
+    if d <= std.f32.abs(r1 - r2) + 0.5 { return .None }
+    let dir = std.f32.atan2(dy, dx)
+    let spread = std.f32.acos((r1 - r2) / d)
+    .Some([on_circle(c1, r1, dir + spread), on_circle(c2, r2, dir + spread), on_circle(c2, r2, dir - spread), on_circle(c1, r1, dir - spread)])
+}
+pub fn on_circle(c: PointF, r: f32, angle: f32) -> PointF { pt(c.x + r * std.f32.cos(angle), c.y + r * std.f32.sin(angle)) }
+
+// ---- overlay --------------------------------------------------------------------------------
+
+/// Il rettangolo che comprende entrambi i pixel, quello di partenza e quello sotto il cursore.
+pub fn from_points(a: Point, b: Point) -> Rect { rect(imin(a.x, b.x), imin(a.y, b.y), iabs(a.x - b.x) + 1, iabs(a.y - b.y) + 1) }
+
+/// Con Shift premuto il cursore si muove solo lungo l'asse dello spostamento maggiore.
+pub fn lock_axis(origin: Point, p: Point) -> Point {
+    if iabs(p.x - origin.x) >= iabs(p.y - origin.y) { Point { x: p.x, y: origin.y } } else { Point { x: origin.x, y: p.y } }
+}
+
+/// La lente sta in basso a destra del cursore e passa dall'altro lato quando uscirebbe dal monitor.
+pub fn place_beside(cursor: Point, w: i32, h: i32, monitor: Rect, gap: i32) -> Rect {
+    let x = cursor.x + gap
+    let y = cursor.y + gap
+    if x + w > monitor.right() { x = cursor.x - gap - w }
+    if y + h > monitor.bottom() { y = cursor.y - gap - h }
+    rect(imax(monitor.x, x), imax(monitor.y, y), w, h)
+}
+
+/// Le parti di `clip` fuori da `c`: sopra, sotto, a sinistra e a destra.
+pub fn outside(clip: Rect, c0: Rect, mut out: Vec<Rect>) {
+    let c = c0.cross(clip)
+    if c.empty() {
+        out.push(clip)
+        return
+    }
+    if c.y > clip.y { out.push(Rect.ltrb(clip.x, clip.y, clip.right(), c.y)) }
+    if c.bottom() < clip.bottom() { out.push(Rect.ltrb(clip.x, c.bottom(), clip.right(), clip.bottom())) }
+    if c.x > clip.x { out.push(Rect.ltrb(clip.x, c.y, c.x, c.bottom())) }
+    if c.right() < clip.right() { out.push(Rect.ltrb(c.right(), c.y, clip.right(), c.bottom())) }
+}
+
+/// I rettangoli in cui l'oscuramento cambia quando l'area chiara passa da `a` a `b`.
+pub fn difference(a: Rect, b: Rect, mut out: Vec<Rect>) {
+    if a.empty() { if !b.empty() { out.push(b) }
+        return }
+    if b.empty() { out.push(a)
+        return }
+    outside(a, b, mut out)
+    outside(b, a, mut out)
+}
+
+/// Le quattro strisce del bordo di un rettangolo.
+pub fn border_strips(r: Rect, thickness: i32, mut out: Vec<Rect>) {
+    let o = r.inflate(thickness, thickness)
+    let t = thickness * 2
+    out.push(rect(o.x, o.y, o.w, t))
+    out.push(rect(o.x, o.bottom() - t, o.w, t))
+    out.push(rect(o.x, o.y, t, o.h))
+    out.push(rect(o.right() - t, o.y, t, o.h))
+}
+
+test "overlay geometry" {
+    assert from_points(Point { x: 5, y: 9 }, Point { x: 2, y: 3 }) == rect(2, 3, 4, 7)
+    assert lock_axis(Point {}, Point { x: 10, y: 4 }) == Point { x: 10, y: 0 }
+    assert place_beside(Point { x: 95, y: 5 }, 20, 20, rect(0, 0, 100, 100), 4) == rect(71, 9, 20, 20)
+    let out: Vec<Rect> = []
+    outside(rect(0, 0, 10, 10), rect(2, 2, 4, 4), mut out)
+    let sum: i32 = 0
+    for r in out { sum += r.w * r.h }
+    assert sum == 84
+}
+
+test "resize box keeps ratio" {
+    let r = resize_box(rf(0.0, 0.0, 100.0, 50.0), 4, pt(200.0, 60.0), true, false)
+    assert r == rf(0.0, 0.0, 200.0, 100.0)
+    assert resize_box(rf(0.0, 0.0, 10.0, 10.0), 3, pt(-5.0, 0.0), false, false) == rf(-5.0, 0.0, 5.0, 10.0)
+}

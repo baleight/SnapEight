@@ -1,0 +1,33 @@
+/// Testi dell'interfaccia nella lingua scelta. La lingua sta in una variabile d'ambiente del processo:
+/// la leggono tutti i thread e non serve stato globale.
+namespace snap
+
+pub fn set_language(code: str) needs { Win } { let _ = Win.env_set(wide("SNAPBLOOD_LANG"), wide(code)) }
+pub fn is_english() -> bool needs { Win } {
+    let v: Vec<u16> = Vec.filled(8, 0)
+    let _ = Win.env_get(wide("SNAPBLOOD_LANG"), mut v, 8)
+    v[0] == 101
+}
+/// Il testo di una chiave; una chiave che manca si vede com'è scritta.
+pub fn t(key: str) -> str needs { Win } {
+    let s = if is_english() { text_en(key) } else { text_it(key) }
+    if s.is_empty() { key.clone() } else { s }
+}
+/// Come `t`, con {0}, {1}… sostituiti.
+pub fn tf(key: str, args: [str]) -> str needs { Win } {
+    let s = t(key)
+    for i in 0..args.len { s = s.replace("{$i}", args[i]) }
+    s
+}
+
+test "texts in both languages" {
+    provide { Win } {
+        set_language("it")
+        assert t("tray.exit") == "Esci"
+        assert tf("tray.monitorN", ["2", "10", "20"]).contains("2 (10")
+        set_language("en")
+        assert t("tray.exit") == "Exit"
+        assert t("no.key") == "no.key"
+        set_language("it")
+    }
+}

@@ -1,0 +1,10 @@
+/// SnapBlood: il clone di SnapEight scritto in Blood (Win32, GDI e GDI+ chiamati direttamente, nessun file C).
+Package {
+    name: "snapblood"
+    version: "0.1.15"
+    entry: "snap.main"
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        windows: Link { libs: ["user32", "gdi32", "gdiplus", "kernel32", "ole32", "shell32", "dwmapi", "advapi32", "shlwapi", "winmm", "comdlg32", "uxtheme"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

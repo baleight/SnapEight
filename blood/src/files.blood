@@ -1,0 +1,227 @@
+/// File e cartelle con le API di Windows: i percorsi sono quelli di Windows, con "\".
+namespace snap
+
+@derive(Copy) @repr(C) pub struct FindData {
+    attr: u32 = 0, created: FileTime = FileTime {}, accessed: FileTime = FileTime {}, written: FileTime = FileTime {},
+    size_high: u32 = 0, size_low: u32 = 0, r0: u32 = 0, r1: u32 = 0, name: [u16; 260] = [0; 260], short: [u16; 14] = [0; 14],
+}
+pub extern service Disk {
+    fn create(@ptr p: [u16], access: u32, share: u32, sec: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn read(h: u64, @ptr mut b: [u8], n: u32, mut got: u32, ov: u64) -> i32 = "ReadFile"
+    fn write(h: u64, @ptr b: [u8], n: u32, mut done: u32, ov: u64) -> i32 = "WriteFile"
+    fn size(h: u64, mut n: i64) -> i32 = "GetFileSizeEx"
+    fn set_time(h: u64, c: u64, a: u64, w: FileTime) -> i32 = "SetFileTime"
+    fn now(mut t: FileTime) = "GetSystemTimeAsFileTime"
+    fn attributes(@ptr p: [u16]) -> u32 = "GetFileAttributesW"
+    fn make_dir(@ptr p: [u16], sec: u64) -> i32 = "CreateDirectoryW"
+    fn move_file(@ptr a: [u16], @ptr b: [u16], flags: u32) -> i32 = "MoveFileExW"
+    fn copy_file(@ptr a: [u16], @ptr b: [u16], fail: i32) -> i32 = "CopyFileW"
+    fn delete_file(@ptr p: [u16]) -> i32 = "DeleteFileW"
+    fn remove_dir(@ptr p: [u16]) -> i32 = "RemoveDirectoryW"
+    fn find_first(@ptr p: [u16], mut d: FindData) -> u64 = "FindFirstFileW"
+    fn find_next(h: u64, mut d: FindData) -> i32 = "FindNextFileW"
+    fn find_close(h: u64) -> i32 = "FindClose"
+    fn full_path(@ptr p: [u16], n: u32, @ptr mut out: [u16], part: u64) -> u32 = "GetFullPathNameW"
+    fn drive_type(@ptr p: [u16]) -> u32 = "GetDriveTypeW"
+    fn temp_path(n: u32, @ptr mut out: [u16]) -> u32 = "GetTempPathW"
+    fn folder(owner: u64, csidl: i32, token: u64, flags: u32, @ptr mut out: [u16]) -> i32 = "SHGetFolderPathW"
+    fn to_local(t: FileTime, mut out: FileTime) -> i32 = "FileTimeToLocalFileTime"
+    fn to_system(t: FileTime, mut out: SystemTime) -> i32 = "FileTimeToSystemTime"
+    fn from_system(t: SystemTime, mut out: FileTime) -> i32 = "SystemTimeToFileTime"
+    fn close(h: u64) -> i32 = "CloseHandle"
+}
+const BAD_HANDLE: u64 = 0xFFFFFFFFFFFFFFFF
+
+pub fn read_file(path: str) -> Option<Vec<u8>> needs { Disk } {
+    let h = Disk.create(wide(path), 0x80000000, 7, 0, 3, 0x80, 0)
+    if h == BAD_HANDLE { return .None }
+    let n: i64 = 0
+    let ok = Disk.size(h, mut n) != 0 && n <= 2000000000
+    let out: Vec<u8> = Vec.filled(if ok { n.to_u64() } else { 0 }, 0)
+    if ok && n > 0 {
+        let got: u32 = 0
+        ok = Disk.read(h, mut out, n.to_u32(), mut got, 0) != 0 && got.to_i64() == n
+    }
+    let _ = Disk.close(h)
+    if ok { .Some(move out) } else { .None }
+}
+pub fn read_text(path: str) -> Option<str> needs { Disk } {
+    let .Some(d) = read_file(path) else { return .None }
+    // Senza il segno UTF-8 in testa, se c'è
+    let from: u64 = if d.len() >= 3 && d[0] == 0xEF && d[1] == 0xBB && d[2] == 0xBF { 3 } else { 0 }
+    let s: Option<str> = try std.text.from_utf8_slice(d.view_of()[from..d.len()])
+    s
+}
+fn write_with(path: str, data: [u8], access: u32, how: u32) -> bool needs { Disk } {
+    let h = Disk.create(wide(path), access, 1, 0, how, 0x80, 0)
+    if h == BAD_HANDLE { return false }
+    let done: u32 = 0
+    let ok = data.len == 0 || (Disk.write(h, data, data.len.to_u32(), mut done, 0) != 0 && done.to_u64() == data.len)
+    let _ = Disk.close(h)
+    ok
+}
+pub fn write_file(path: str, data: [u8]) -> bool needs { Disk } { write_with(path, data, 0x40000000, 2) }
+pub fn append_file(path: str, data: [u8]) -> bool needs { Disk } { write_with(path, data, 4, 4) }
+/// Scrive in un file accanto e poi lo mette al posto del vecchio: un'interruzione non lascia un file a metà.
+pub fn replace_file(path: str, data: [u8]) -> bool needs { Disk } {
+    let temp = "$path.tmp"
+    write_file(temp, data) && Disk.move_file(wide(temp), wide(path), 1) != 0
+}
+pub fn file_exists(path: str) -> bool needs { Disk } {
+    let a = Disk.attributes(wide(path))
+    a != 0xFFFFFFFF && a & 16 == 0
+}
+pub fn dir_exists(path: str) -> bool needs { Disk } {
+    let a = Disk.attributes(wide(path))
+    a != 0xFFFFFFFF && a & 16 != 0
+}
+/// Crea la cartella e quelle che la contengono.
+pub fn make_dirs(path: str) -> bool needs { Disk } {
+    if path.is_empty() || dir_exists(path) { return !path.is_empty() }
+    let up = parent_of(path)
+    if !up.is_empty() && up != path && !dir_exists(up) { if !make_dirs(up) { return false } }
+    Disk.make_dir(wide(path), 0) != 0 || dir_exists(path)
+}
+pub fn move_to(a: str, b: str) -> bool needs { Disk } { Disk.move_file(wide(a), wide(b), 2) != 0 }
+pub fn copy_to(a: str, b: str) -> bool needs { Disk } { Disk.copy_file(wide(a), wide(b), 1) != 0 }
+pub fn delete_file(p: str) -> bool needs { Disk } { Disk.delete_file(wide(p)) != 0 }
+/// La data di modifica diventa adesso.
+pub fn touch(path: str) needs { Disk } {
+    let h = Disk.create(wide(path), 0x100, 7, 0, 3, 0x80, 0)
+    if h == BAD_HANDLE { return }
+    let t: FileTime = FileTime {}
+    Disk.now(mut t)
+    let _ = Disk.set_time(h, 0, 0, t)
+    let _ = Disk.close(h)
+}
+
+pub struct FileInfo { path: str, name: str, written: u64, size: u64 }
+fn ticks(t: FileTime) -> u64 { t.lo.to_u64() | (t.hi.to_u64() << 32) }
+/// I file della cartella (non le sottocartelle), senza ordine.
+pub fn list_files(folder: str) -> Vec<FileInfo> needs { Disk } {
+    let out: Vec<FileInfo> = []
+    let d = FindData {}
+    let h = Disk.find_first(wide(join_path(folder, "*")), mut d)
+    if h == BAD_HANDLE { return out }
+    while true {
+        if d.attr & 16 == 0 {
+            let name = from_utf16(d.name)
+            out.push(FileInfo { path: join_path(folder, name), name, written: ticks(d.written), size: d.size_low.to_u64() | (d.size_high.to_u64() << 32) })
+        }
+        if Disk.find_next(h, mut d) == 0 { break }
+    }
+    let _ = Disk.find_close(h)
+    out
+}
+/// Le sottocartelle di una cartella, solo i nomi.
+pub fn list_folders(folder: str) -> Vec<str> needs { Disk } {
+    let out: Vec<str> = []
+    let d = FindData {}
+    let h = Disk.find_first(wide(join_path(folder, "*")), mut d)
+    if h == BAD_HANDLE { return out }
+    while true {
+        let name = from_utf16(d.name)
+        if d.attr & 16 != 0 && name != "." && name != ".." { out.push(name) }
+        if Disk.find_next(h, mut d) == 0 { break }
+    }
+    let _ = Disk.find_close(h)
+    out
+}
+/// La dimensione di un file in byte, 0 se non c'è.
+pub fn file_size(path: str) -> u64 needs { Disk } {
+    let d = FindData {}
+    let h = Disk.find_first(wide(path), mut d)
+    if h == BAD_HANDLE { return 0 }
+    let _ = Disk.find_close(h)
+    d.size_low.to_u64() | (d.size_high.to_u64() << 32)
+}
+/// Adesso in unità da 100 ns (FILETIME, ora universale).
+pub fn now_ticks() -> u64 needs { Disk } {
+    let t: FileTime = FileTime {}
+    Disk.now(mut t)
+    ticks(t)
+}
+pub const TICKS_PER_DAY: u64 = 864000000000
+/// L'ora locale di un istante in unità FILETIME.
+pub fn local_of(t: u64) -> SystemTime needs { Disk } {
+    let l: FileTime = FileTime {}
+    let s = SystemTime {}
+    let _ = Disk.to_local(FileTime { lo: (t & 0xFFFFFFFF).to_u32(), hi: (t >> 32).to_u32() }, mut l)
+    let _ = Disk.to_system(l, mut s)
+    s
+}
+
+// ---- percorsi -------------------------------------------------------------------------------
+
+fn is_slash(b: u8) -> bool { b == 92 || b == 47 }
+pub fn join_path(a: str, b: str) -> str {
+    if a.is_empty() { return b.clone() }
+    if is_slash(a.byte(a.len() - 1)) { "$a$b" } else { "$a\\$b" }
+}
+/// Dove comincia il nome del file.
+fn name_start(p: str) -> u64 {
+    let i = p.len()
+    while i > 0 && !is_slash(p.byte(i - 1)) { i -= 1 }
+    i
+}
+pub fn file_name(p: str) -> str { p[name_start(p)..p.len()].clone() }
+/// La cartella che contiene il percorso, senza "\" finale (tranne "C:\"); vuota se non c'è.
+pub fn parent_of(p: str) -> str {
+    let i = name_start(p)
+    if i == 0 { return "" }
+    if i == 3 && p.byte(1) == 58 { return if p.len() > 3 { p[0..3].clone() } else { "" } }
+    p[0..i - 1].clone()
+}
+pub fn file_stem(p: str) -> str {
+    let n = file_name(p)
+    let e = extension(n).len()
+    n[0..n.len() - e].clone()
+}
+/// Percorso completo e normalizzato ("." e ".." risolti).
+pub fn full_path(p: str) -> str needs { Disk } {
+    let b: Vec<u16> = Vec.filled(4096, 0)
+    let n = Disk.full_path(wide(p), 4096, mut b, 0)
+    if n == 0 || n >= 4096 { p.clone() } else { from_utf16(b) }
+}
+pub fn trim_slash(p: str) -> str {
+    if p.len() > 3 && is_slash(p.byte(p.len() - 1)) { p[0..p.len() - 1].clone() } else { p.clone() }
+}
+pub fn same_path(a: str, b: str) -> bool { lower(trim_slash(a)) == lower(trim_slash(b)) }
+pub fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+/// Una cartella di Windows per CSIDL: 0x1a AppData, 0x1c LocalAppData, 0x27 Immagini, 0x10 Desktop, 5 Documenti…
+pub fn known_folder(csidl: i32) -> str needs { Disk } {
+    let b: Vec<u16> = Vec.filled(300, 0)
+    if Disk.folder(0, csidl, 0, 0, mut b) < 0 { return "" }
+    from_utf16(b)
+}
+pub fn temp_folder() -> str needs { Disk } {
+    let b: Vec<u16> = Vec.filled(300, 0)
+    let _ = Disk.temp_path(300, mut b)
+    from_utf16(b)
+}
+
+test "paths" {
+    assert parent_of("C:\\a\\b.png") == "C:\\a" && parent_of("C:\\a") == "C:\\" && parent_of("C:\\") == ""
+    assert file_name("C:\\a\\b.png") == "b.png" && file_stem("C:\\a\\b.c.png") == "b.c"
+    assert join_path("C:\\", "x") == "C:\\x" && join_path("a", "b") == "a\\b"
+}
+test "files round trip" {
+    provide { Disk } {
+        let dir = join_path(temp_folder(), "snapblood-test-files")
+        assert make_dirs(join_path(dir, "x\\y"))
+        let p = join_path(dir, "perché.txt")
+        assert write_file(p, [1, 2, 3]) && append_file(p, [4])
+        assert replace_file(p, [9, 8]) && file_exists(p) && !file_exists(dir) && dir_exists(dir)
+        let .Some(d) = read_file(p) else { assert false
+            return }
+        assert d == [9, 8]
+        let l = list_files(dir)
+        assert l.len() == 1 && l[0].name == "perché.txt" && l[0].size == 2
+        assert now_ticks() >= l[0].written && now_ticks() - l[0].written < 600000000
+        assert full_path(join_path(dir, "x\\..\\z")) == join_path(dir, "z")
+        assert delete_file(p) && read_file(p).is_none()
+        let _ = Disk.remove_dir(wide(join_path(dir, "x\\y")))
+        let _ = Disk.remove_dir(wide(join_path(dir, "x")))
+        let _ = Disk.remove_dir(wide(dir))
+    }
+}

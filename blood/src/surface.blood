@@ -1,0 +1,1353 @@
+/// La superficie dell'editor: immagine, oggetti in ordine Z, selezione, strumento, zoom e cronologia.
+/// Non conosce la finestra: riceve mouse e comandi, e lascia in `ev` ciò che la finestra deve fare.
+namespace snap
+
+const D_NONE: i32 = 0
+const D_MOVE: i32 = 1
+const D_HANDLE: i32 = 2
+const D_CREATE: i32 = 3
+const D_BAND: i32 = 4
+const D_CROP: i32 = 5
+const D_CROP_HANDLE: i32 = 6
+const D_CROP_MOVE: i32 = 7
+const D_CUT: i32 = 8
+const D_CUT_EDGE: i32 = 9
+const D_CUT_MOVE: i32 = 10
+const D_TEXT: i32 = 11
+const GRIP: f32 = 7.0
+
+/// Cosa è successo dall'ultima lettura; la finestra lo legge e lo azzera.
+pub struct Events {
+    /// Selezione, cronologia, strumento o immagine sono cambiati.
+    changed: bool = false,
+    /// Cambia la dimensione sullo schermo.
+    resized: bool = false,
+    context: Option<Point> = .None,
+    /// Clic con lo strumento Timbro senza un timbro scelto.
+    stamp: bool = false,
+    /// La tela si è allargata: lo spostamento del contenuto.
+    grown: Option<Point> = .None,
+}
+
+@derive(Copy, Eq) struct Part { img: Bmp, r: RectF }
+
+pub struct Surface {
+    image: Bmp, items: Vec<Item> = [], sel: Vec<u64> = [], styles: Vec<Style> = [], step_start: i32 = 1,
+    modified: bool = false, changes: i32 = 0, hist: History = History {}, next_id: u64 = 1,
+    /// Tutte le bitmap dell'editor, da liberare alla chiusura.
+    owned: Vec<Bmp> = [],
+    iver: i32 = 0, comp: Bmp = Bmp {}, comp_base: Bmp = Bmp {}, comp_parts: Vec<Part> = [], comp_ver: i32 = 0,
+    zoom: f32 = 1.0, tool: i32 = T_SELECT, dpi: i32 = 96,
+    drag: i32 = D_NONE, start: PointF = PointF {}, last: PointF = PointF {}, moved: bool = false,
+    grip: i32 = -1, origin: Option<Item> = .None, before: Option<Snap> = .None, band: RectF = RectF {},
+    crop: Option<Rect> = .None, crop_start: Rect = Rect {},
+    /// Il rettangolo disegnato per il ritaglio inverso: la striscia ne prende le righe, o le colonne se verticale.
+    cut: Option<Rect> = .None, cut_vertical: bool = false, cut_start: Rect = Rect {},
+    pending: Vec<u64> = [], building: u64 = 0,
+    /// L'oggetto di testo in modifica (0 = nessuno) e ciò che c'è scritto ora nella casella.
+    editing: u64 = 0, draft: str = "", edit_before: Option<Snap> = .None,
+    layer: Option<TextLayer> = .None, text_anchor: i32 = 0,
+    stamp: str = "", stamp_scale: f32 = 1.0, ev: Events = Events {},
+}
+
+pub fn Surface.new(image: Bmp) -> Surface {
+    let s = Surface { image }
+    for t in 0..TOOL_COUNT { s.styles.push(default_style(t)) }
+    s.owned.push(image)
+    s
+}
+pub fn Surface.free(mut s: Surface) needs { Gp } {
+    for b in s.owned { b.free() }
+    s.owned.clear()
+    s.comp.free()
+    s.comp = Bmp {}
+}
+fn Surface.drop_image(mut s: Surface, b: Bmp) needs { Gp } {
+    for i in 0..s.owned.len() {
+        if s.owned[i] == b {
+            let _ = std.Vec.remove(mut s.owned, i) ?? Bmp {}
+            b.free()
+            return
+        }
+    }
+}
+pub fn Surface.w(s: Surface) -> i32 needs { Gp } { iceil(s.image.w().to_f32() * s.zoom) }
+pub fn Surface.h(s: Surface) -> i32 needs { Gp } { iceil(s.image.ht().to_f32() * s.zoom) }
+fn Surface.to_image(s: Surface, p: Point) -> PointF { pt(p.x.to_f32() / s.zoom, p.y.to_f32() / s.zoom) }
+fn round_point(p: PointF) -> Point { Point { x: iround(p.x), y: iround(p.y) } }
+
+pub fn Surface.find(s: Surface, id: u64) -> Option<u64> {
+    for i in 0..s.items.len() { if s.items[i].id == id { return .Some(i) } }
+    .None
+}
+fn in_list(v: Vec<u64>, id: u64) -> bool { v.contains(id) }
+pub fn Surface.picked(s: Surface, id: u64) -> bool { in_list(s.sel, id) }
+fn Surface.new_id(mut s: Surface) -> u64 {
+    s.next_id += 1
+    s.next_id
+}
+pub fn Surface.style_of(s: Surface) -> Style {
+    if s.sel.len() > 0 { if s.find(s.sel[0]) is .Some(i) { return s.items[i].st.clone() } }
+    s.styles[s.tool.to_u64()].clone()
+}
+/// Le proprietà in comune tra gli oggetti selezionati; senza selezione, quelle dello strumento.
+pub fn Surface.uses(s: Surface) -> u32 {
+    if s.sel.is_empty() { return if s.tool == T_STAMP { 0 } else { kind_uses(s.tool, "") } }
+    let u: u32 = 0xFFFFFFFF
+    for i in s.items { if s.picked(i.id) { u = u & uses(i) } }
+    u
+}
+/// Lo strumento a cui si riferiscono gli stili rapidi: quello degli oggetti selezionati, se sono tutti dello stesso tipo.
+pub fn Surface.preset_target(s: Surface) -> i32 {
+    let kind: i32 = -1
+    for i in s.items {
+        if !s.picked(i.id) { continue }
+        if kind >= 0 && kind != i.kind { return s.tool }
+        kind = i.kind
+    }
+    if kind >= 0 { kind } else { s.tool }
+}
+pub fn Surface.next_step(s: Surface) -> i32 {
+    let n = s.step_start
+    for i in s.items { if i.kind == T_STEP { n += 1 } }
+    n
+}
+/// Un'operazione col mouse o una scrittura è in corso: non è il momento di salvare.
+pub fn Surface.busy(s: Surface) -> bool { s.editing != 0 || s.building != 0 || s.drag != D_NONE }
+
+// ---- cronologia -----------------------------------------------------------------------------
+
+fn Surface.snapshot(s: Surface) -> Snap {
+    let sel: Vec<u64> = []
+    for id in s.sel { if s.find(id) is .Some(i) { sel.push(i) } }
+    Snap { items: s.items.clone(), sel, image: s.image }
+}
+fn Surface.touch(mut s: Surface) {
+    s.changes += 1
+    s.modified = true
+    s.ev.changed = true
+}
+/// Le immagini inserite stanno sullo stesso livello dello sfondo: in testa all'elenco, sotto tutte le annotazioni.
+fn Surface.images_first(mut s: Surface) {
+    let a: Vec<Item> = []
+    let b: Vec<Item> = []
+    for i in s.items { if i.kind == T_IMAGE { a.push(i.clone()) } else { b.push(i.clone()) } }
+    for i in b { a.push(i.clone()) }
+    s.items = a
+}
+/// Allarga la tela finché contiene tutti gli oggetti; non la restringe mai.
+fn Surface.grow_canvas(mut s: Surface) -> Option<Point> needs { Gp } {
+    let areas: Vec<RectF> = []
+    for i in s.items { areas.push(i.content()) }
+    let full = s.image.full()
+    let r = canvas_to_fit(full, areas)
+    if r.w == full.w && r.h == full.h { return .None }
+    let at = Point { x: 0 - r.x, y: 0 - r.y }
+    s.image = expand_canvas(s.image, r.w, r.h, at)
+    s.owned.push(s.image)
+    s.iver += 1
+    if at.x != 0 || at.y != 0 {
+        for i in 0..s.items.len() { s.items[i].map(Xf.Shift { dx: at.x.to_f32(), dy: at.y.to_f32() }) }
+    }
+    .Some(at)
+}
+fn Surface.commit(mut s: Surface, key: str, move before: Snap) needs { Gp } {
+    // L'allargamento della tela fa parte dello stesso passo: un Annulla toglie entrambe le cose
+    let grown = s.grow_canvas()
+    s.images_first()
+    let count = before.items.len()
+    let after = s.snapshot()
+    let dead = s.hist.push(move Step { key: key.clone(), before: move before, after: move after }, s.image)
+    for b in dead { s.drop_image(b) }
+    s.touch()
+    if s.items.len() > count && s.sel.len() > 0 { s.pending = s.sel.clone() }
+    if grown is .Some(at) {
+        s.hide_text()
+        s.reset_areas()
+        s.ev.resized = true
+        s.ev.grown = .Some(at)
+    }
+}
+/// Da chiamare prima di ogni modifica annullabile: chiude scritture in corso e fotografa lo stato.
+fn Surface.begin(mut s: Surface) -> Snap needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    let _ = s.end_polyline()
+    s.snapshot()
+}
+fn Surface.restore(mut s: Surface, move st: Snap) {
+    s.pending.clear()
+    s.sel.clear()
+    for i in st.sel { if i < st.items.len() { s.sel.push(st.items[i].id) } }
+    if s.image != st.image {
+        s.image = st.image
+        s.iver += 1
+        s.hide_text()
+        s.ev.resized = true
+    }
+    s.items = move st.items
+    s.touch()
+}
+pub fn Surface.undo(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    let _ = s.end_polyline()
+    if s.hist.back() is .Some(st) { s.restore(move st.clone()) }
+    s.reset_areas()
+}
+pub fn Surface.redo(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    let _ = s.end_polyline()
+    if s.hist.forward() is .Some(st) { s.restore(move st.clone()) }
+    s.reset_areas()
+}
+
+// ---- strumento, zoom, testo riconosciuto ----------------------------------------------------
+
+fn Surface.reset_areas(mut s: Surface) needs { Gp } {
+    s.crop = if s.tool == T_CROP { .Some(s.image.full()) } else { .None }
+    s.cut = .None
+}
+pub fn Surface.set_tool(mut s: Surface, tool: i32) needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    let _ = s.end_polyline()
+    s.hide_text()
+    s.tool = tool
+    s.reset_areas()
+    s.ev.changed = true
+}
+pub fn Surface.set_zoom(mut s: Surface, z: f32) needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    let top = 32000.0 / imax(s.image.w(), s.image.ht()).to_f32()
+    s.zoom = fclamp(z, 0.05, fmin(8.0, top))
+    s.ev.resized = true
+    s.ev.changed = true
+}
+pub fn Surface.show_text(mut s: Surface, move l: TextLayer) needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    let _ = s.end_polyline()
+    s.drag = D_NONE
+    s.select([])
+    s.layer = .Some(move l)
+    s.ev.changed = true
+}
+pub fn Surface.hide_text(mut s: Surface) {
+    if s.layer.is_none() { return }
+    s.layer = .None
+    if s.drag == D_TEXT { s.drag = D_NONE }
+    s.ev.changed = true
+}
+pub fn Surface.has_text(s: Surface) -> bool { s.layer.is_some() }
+pub fn Surface.select_all_text(mut s: Surface) {
+    if std.mem.take(mut s.layer) is .Some(l) {
+        let m = l.clone()
+        m.select_all()
+        s.layer = .Some(move m)
+    }
+}
+pub fn Surface.recognized(s: Surface) -> str {
+    match s.layer { .Some(l) => l.copy_text(), .None => "" }
+}
+
+/// La striscia da togliere col ritaglio inverso, a tutta larghezza (o tutta altezza).
+pub fn Surface.cut_area(s: Surface) -> Option<Rect> needs { Gp } {
+    let .Some(r) = s.cut else { return .None }
+    let full = s.image.full()
+    let a = (if s.cut_vertical { rect(r.x, 0, r.w, full.h) } else { rect(0, r.y, full.w, r.h) }).cross(full)
+    if a.empty() { .None } else { .Some(a) }
+}
+pub fn Surface.can_cut(s: Surface) -> bool needs { Gp } {
+    let .Some(a) = s.cut_area() else { return false }
+    if s.cut_vertical { a.w < s.image.w() } else { a.h < s.image.ht() }
+}
+pub fn Surface.turn_cut(mut s: Surface) {
+    s.cut_vertical = !s.cut_vertical
+    s.ev.changed = true
+}
+
+// ---- comandi sugli oggetti ------------------------------------------------------------------
+
+pub fn Surface.select(mut s: Surface, ids: [u64]) {
+    s.sel = ids.to_vec()
+    if s.pending.len() > 0 {
+        let same = s.pending.len() == s.sel.len()
+        for p in s.pending { if !in_list(s.sel, p) { same = false } }
+        if !same { s.pending.clear() }
+    }
+    s.hist.seal()
+    s.ev.changed = true
+}
+pub fn Surface.select_all(mut s: Surface) {
+    let ids: Vec<u64> = []
+    for i in s.items { ids.push(i.id) }
+    s.select(ids)
+}
+pub fn Surface.select_next(mut s: Surface) {
+    if s.items.is_empty() { return }
+    let n: u64 = 0
+    if s.sel.len() > 0 { if s.find(s.sel[s.sel.len() - 1]) is .Some(i) { n = (i + 1) % s.items.len() } }
+    let id = s.items[n].id
+    s.select([id])
+}
+fn Surface.remove(mut s: Surface, ids: Vec<u64>) {
+    let keep: Vec<Item> = []
+    for i in s.items { if !in_list(ids, i.id) { keep.push(i.clone()) } }
+    s.items = keep
+}
+pub fn Surface.delete_selection(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    if s.sel.is_empty() { return }
+    let b = s.begin()
+    let ids = s.sel.clone()
+    s.remove(ids)
+    s.sel.clear()
+    s.commit("", move b)
+}
+pub fn Surface.nudge(mut s: Surface, dx: f32, dy: f32) needs { Win, Gp, Com, Disk } {
+    if s.sel.is_empty() { return }
+    let b = s.begin()
+    for i in 0..s.items.len() { if s.picked(s.items[i].id) { s.items[i].shift(dx, dy) } }
+    s.commit("nudge", move b)
+}
+pub fn Surface.nudge_size(mut s: Surface, dw: f32, dh: f32) needs { Win, Gp, Com, Disk } {
+    if s.sel.is_empty() { return }
+    let b = s.begin()
+    for i in 0..s.items.len() {
+        if !s.picked(s.items[i].id) { continue }
+        let old = s.items[i].clone()
+        s.items[i].set_bounds(rf(old.r.x, old.r.y, fmax(1.0, old.r.w + dw), fmax(1.0, old.r.h + dh)), old)
+    }
+    s.commit("nudgeSize", move b)
+}
+/// Ordine Z: 1 avanti, -1 indietro, 2 in primo piano, -2 in fondo.
+pub fn Surface.reorder(mut s: Surface, dir: i32) needs { Win, Gp, Com, Disk } {
+    if s.sel.is_empty() { return }
+    let b = s.begin()
+    if dir == 2 || dir == -2 {
+        let picked: Vec<Item> = []
+        let rest: Vec<Item> = []
+        for i in s.items { if s.picked(i.id) { picked.push(i.clone()) } else { rest.push(i.clone()) } }
+        let out = if dir == 2 { rest.clone() } else { picked.clone() }
+        for i in (if dir == 2 { picked.clone() } else { rest.clone() }) { out.push(i.clone()) }
+        s.items = out
+    } else {
+        let n = s.items.len()
+        for k in 0..n {
+            // Avanti si parte dall'alto, indietro dal basso: un gruppo resta unito
+            let i = if dir > 0 { n - 1 - k } else { k }
+            if !s.picked(s.items[i].id) { continue }
+            if (dir > 0 && i + 1 >= n) || (dir < 0 && i == 0) { continue }
+            let j = if dir > 0 { i + 1 } else { i - 1 }
+            if s.picked(s.items[j].id) { continue }
+            let a = s.items[i].clone()
+            s.items[i] = s.items[j].clone()
+            s.items[j] = a
+        }
+    }
+    s.commit("", move b)
+}
+pub fn Surface.selected_items(s: Surface) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in s.items { if s.picked(i.id) { out.push(i.clone()) } }
+    out
+}
+/// Aggiunge copie spostate di 10 pixel e le seleziona (Duplica e Incolla).
+pub fn Surface.add_copies(mut s: Surface, items: [Item]) needs { Win, Gp, Com, Disk } {
+    if items.len == 0 { return }
+    let b = s.begin()
+    s.sel.clear()
+    for i in items {
+        let c = i.clone()
+        c.id = s.new_id()
+        c.shift(10.0, 10.0)
+        s.sel.push(c.id)
+        s.items.push(move c)
+    }
+    s.commit("", move b)
+}
+/// Cambia una proprietà degli oggetti selezionati e la ricorda per lo strumento. `name` è il nome nelle impostazioni.
+pub fn Surface.change_style(mut s: Surface, name: str, value: str) needs { Win, Gp, Com, Disk } {
+    let change: [Pair; 1] = [Pair { key: name.clone(), value: value.clone() }]
+    let kinds: Vec<i32> = [s.tool]
+    for i in s.items { if s.picked(i.id) && !kinds.contains(i.kind) { kinds.push(i.kind) } }
+    for k in kinds { s.styles[k.to_u64()] = changed_style(s.styles[k.to_u64()], k, change) }
+    if s.sel.is_empty() {
+        s.ev.changed = true
+        return
+    }
+    let b = s.begin()
+    for i in 0..s.items.len() {
+        if !s.picked(s.items[i].id) { continue }
+        s.items[i].st = changed_style(s.items[i].st, s.items[i].kind, change)
+        if s.items[i].is_text() { s.items[i].grow_to_fit() }
+    }
+    s.commit("style:$name", move b)
+}
+fn changed_style(old: Style, kind: i32, change: [Pair]) -> Style {
+    let p: Vec<Pair> = []
+    for c in change { p.push(c.clone()) }
+    for o in old.pairs() { p.push(o.clone()) }
+    style_from(kind, p)
+}
+/// Uno stile rapido diventa quello dello strumento e degli oggetti selezionati di quel tipo.
+pub fn Surface.apply_preset(mut s: Surface, tool: i32, st: Style) needs { Win, Gp, Com, Disk } {
+    s.styles[tool.to_u64()] = st.clone()
+    let any = false
+    for i in s.items { if s.picked(i.id) && i.kind == tool { any = true } }
+    if !any {
+        s.ev.changed = true
+        return
+    }
+    let b = s.begin()
+    for i in 0..s.items.len() {
+        if !s.picked(s.items[i].id) || s.items[i].kind != tool { continue }
+        s.items[i].st = st.clone()
+        if s.items[i].is_text() { s.items[i].grow_to_fit() }
+    }
+    s.commit("", move b)
+}
+pub fn Surface.flip_braces(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    let b = s.begin()
+    let any = false
+    for i in 0..s.items.len() {
+        if s.picked(s.items[i].id) && s.items[i].kind == T_BRACE {
+            s.items[i].on = !s.items[i].on
+            any = true
+        }
+    }
+    if any { s.commit("", move b) }
+}
+pub fn Surface.paste_text(mut s: Surface, text: str, c: PointF) needs { Win, Gp, Com, Disk } {
+    let b = s.begin()
+    let i = Item { id: s.new_id(), kind: T_TEXT, st: s.styles[T_TEXT.to_u64()].clone(), text: text.replace("\r\n", "\n"), r: rf(c.x - 80.0, c.y - 15.0, 160.0, 30.0) }
+    i.grow_to_fit()
+    s.sel = [i.id]
+    s.items.push(move i)
+    s.commit("", move b)
+}
+/// Aggiunge un'immagine come oggetto, a dimensione originale e centrata nel punto dato. La bitmap diventa della superficie.
+pub fn Surface.add_image(mut s: Surface, img: Bmp, c: PointF) needs { Win, Gp, Com, Disk } {
+    s.owned.push(img)
+    let b = s.begin()
+    let w = img.w().to_f32()
+    let h = img.ht().to_f32()
+    let i = Item { id: s.new_id(), kind: T_IMAGE, img, r: rf(c.x - w / 2.0, c.y - h / 2.0, w, h) }
+    s.sel = [i.id]
+    s.items.push(move i)
+    s.commit("", move b)
+}
+/// Gli oggetti letti da un PNG modificabile: lo stato di partenza, senza passo di cronologia.
+pub fn Surface.load_items(mut s: Surface, items: [Item], step_start: i32) {
+    for i in items {
+        let c = i.clone()
+        c.id = s.new_id()
+        if c.kind == T_IMAGE && !s.owned.contains(c.img) { s.owned.push(c.img) }
+        s.items.push(move c)
+    }
+    s.images_first()
+    s.step_start = step_start
+    s.ev.changed = true
+}
+
+// ---- conferma degli oggetti nuovi -----------------------------------------------------------
+
+/// Gli oggetti appena inseriti restano in attesa finché sono selezionati: in alto a destra compaiono ✓ e ✗.
+pub fn Surface.pending_visible(s: Surface) -> bool {
+    if s.pending.is_empty() || s.drag != D_NONE || s.pending.len() != s.sel.len() { return false }
+    for p in s.pending { if !s.picked(p) || s.find(p).is_none() { return false } }
+    true
+}
+pub fn Surface.confirm_pending(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    s.pending.clear()
+    s.select([])
+}
+pub fn Surface.cancel_pending(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    let ids = s.pending.clone()
+    s.commit_text()
+    s.pending.clear()
+    let any = false
+    for p in ids { if s.find(p).is_some() { any = true } }
+    if !any { return }
+    let b = s.begin()
+    s.remove(ids)
+    s.sel.clear()
+    s.commit("", move b)
+}
+/// I due pulsanti (conferma, annulla) sopra l'angolo in alto a destra, in coordinate della superficie.
+pub fn Surface.pending_buttons(s: Surface) -> Option<(Rect, Rect)> needs { Gp } {
+    if !s.pending_visible() { return .None }
+    let a = RectF {}
+    let first = true
+    for i in s.items {
+        if !in_list(s.pending, i.id) { continue }
+        a = if first { i.r.normal() } else { a.join(i.r.normal()) }
+        first = false
+    }
+    let size = 24 * s.dpi / 96
+    let gap = 6 * s.dpi / 96
+    let x = iclamp(iround(a.right() * s.zoom) - size, size + gap + 2, imax(size + gap + 2, s.w() - size - 2))
+    let y = iclamp(iround(a.y * s.zoom) - size - gap, 2, imax(2, s.h() - size - 2))
+    .Some((rect(x, y, size, size), rect(x - size - gap, y, size, size)))
+}
+
+// ---- operazioni sull'immagine ---------------------------------------------------------------
+
+fn Surface.set_picture(mut s: Surface, i: u64, img: Bmp) {
+    s.owned.push(img)
+    s.items[i].img = img
+}
+fn Surface.replace_image(mut s: Surface, img: Bmp, x: Xf) {
+    for i in 0..s.items.len() { s.items[i].map(x) }
+    s.owned.push(img)
+    s.image = img
+    s.iver += 1
+}
+fn Surface.image_done(mut s: Surface, move b: Snap) needs { Gp } {
+    s.commit("", move b)
+    s.hide_text()
+    s.reset_areas()
+    s.ev.resized = true
+}
+fn Surface.keep_inside(mut s: Surface, drop: Vec<u64>) {
+    s.remove(drop)
+    let left: Vec<u64> = []
+    for id in s.sel { if !in_list(drop, id) { left.push(id) } }
+    s.sel = left
+}
+pub fn Surface.apply_crop(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    let .Some(area) = s.crop else { return }
+    if area.empty() { return }
+    let b = s.begin()
+    let drop: Vec<u64> = []
+    for i in s.items { if !i.r.hits(area.f()) { drop.push(i.id) } }
+    s.keep_inside(drop)
+    // Delle immagini inserite resta solo la parte dentro l'area, altrimenti la tela si riallargherebbe
+    for k in 0..s.items.len() {
+        if s.items[k].kind != T_IMAGE { continue }
+        let r = s.items[k].r
+        let v = r.cross(area.f())
+        if v == r || v.w <= 0.0 || v.h <= 0.0 { continue }
+        let img = s.items[k].img
+        let sx = img.w().to_f32() / r.w
+        let sy = img.ht().to_f32() / r.h
+        let l = iclamp(iround((v.x - r.x) * sx), 0, img.w() - 1)
+        let t = iclamp(iround((v.y - r.y) * sy), 0, img.ht() - 1)
+        s.set_picture(k, crop_image(img, rect(l, t, imax(1, iround(v.w * sx)), imax(1, iround(v.h * sy)))))
+        s.items[k].r = v
+    }
+    s.replace_image(crop_image(s.image, area), Xf.Shift { dx: 0.0 - area.x.to_f32(), dy: 0.0 - area.y.to_f32() })
+    s.image_done(move b)
+    s.set_tool(T_SELECT)
+}
+pub fn Surface.apply_cut(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    if !s.can_cut() { return }
+    let .Some(a) = s.cut_area() else { return }
+    let v = s.cut_vertical
+    let start = if v { a.x } else { a.y }
+    let length = if v { a.w } else { a.h }
+    let .Some(img) = cut_image(s.image, start, length, v) else { return }
+    let b = s.begin()
+    let drop: Vec<u64> = []
+    for i in s.items { if inside_cut(i.r, start, length, v) { drop.push(i.id) } }
+    s.keep_inside(drop)
+    for k in 0..s.items.len() {
+        if s.items[k].kind != T_IMAGE { continue }
+        let r = s.items[k].r
+        let near = if v { r.x } else { r.y }
+        let extent = if v { r.w } else { r.h }
+        let from = fmax(near, start.to_f32())
+        let to = fmin(near + extent, (start + length).to_f32())
+        if to <= from { continue }
+        let size = if v { s.items[k].img.w() } else { s.items[k].img.ht() }
+        let z = size.to_f32() / extent
+        let first = iround((from - near) * z)
+        let count = imin(iround((to - from) * z), imin(size - first, size - 1))
+        if count > 0 { if cut_image(s.items[k].img, first, count, v) is .Some(p) { s.set_picture(k, p) } }
+    }
+    s.replace_image(img, Xf.Cut { start: start.to_f32(), length: length.to_f32(), vertical: v })
+    s.image_done(move b)
+    s.set_tool(T_SELECT)
+}
+pub fn Surface.resize_to(mut s: Surface, w: i32, h: i32) needs { Win, Gp, Com, Disk } {
+    let b = s.begin()
+    let sx = w.to_f32() / s.image.w().to_f32()
+    let sy = h.to_f32() / s.image.ht().to_f32()
+    s.replace_image(resize_image(s.image, w, h), Xf.Scale { sx, sy })
+    s.image_done(move b)
+}
+pub fn Surface.rotate(mut s: Surface, clockwise: bool) needs { Win, Gp, Com, Disk } {
+    let b = s.begin()
+    for k in 0..s.items.len() { if s.items[k].kind == T_IMAGE { s.set_picture(k, rotate_image(s.items[k].img, clockwise)) } }
+    let x = Xf.Turn { w: s.image.w().to_f32(), h: s.image.ht().to_f32(), clockwise }
+    s.replace_image(rotate_image(s.image, clockwise), x)
+    s.image_done(move b)
+}
+pub fn Surface.border(mut s: Surface, thickness: i32, color: u32) needs { Win, Gp, Com, Disk } {
+    let b = s.begin()
+    s.replace_image(add_border(s.image, thickness, color), Xf.Shift { dx: thickness.to_f32(), dy: thickness.to_f32() })
+    s.image_done(move b)
+}
+
+// ---- disegno --------------------------------------------------------------------------------
+
+fn paint_background(g: Gfx, img: Bmp) needs { Gp } {
+    exact(g)
+    g.part_i(img, img.full(), img.full())
+    g.replace(false)
+    g.pixel(PIXEL_DEFAULT)
+    g.smooth(true)
+}
+/// Lo sfondo su cui lavorano evidenziatore, offuscamento, lente ed Estrai testo: l'immagine più quelle inserite.
+pub fn Surface.composite(mut s: Surface, mut cache: Cache) -> Bmp needs { Win, Gp, Com, Disk } {
+    let parts: Vec<Part> = []
+    for i in s.items { if i.kind == T_IMAGE { parts.push(Part { img: i.img, r: i.r }) } }
+    if parts.is_empty() { return s.image }
+    if s.comp.ok() && s.comp_base == s.image && s.comp_parts == parts { return s.comp }
+    if !s.comp.ok() || s.comp.w() != s.image.w() || s.comp.ht() != s.image.ht() {
+        s.comp.free()
+        s.comp = Bmp.new(s.image.w(), s.image.ht())
+    }
+    let g = Gfx.of(s.comp)
+    paint_background(g, s.image)
+    let c = Ctx { bg: s.image }
+    for i in s.items { if i.kind == T_IMAGE { i.draw(g, mut c, mut cache) } }
+    g.free()
+    s.comp_base = s.image
+    s.comp_parts = parts
+    s.comp_ver += 1
+    s.comp
+}
+fn Surface.context(mut s: Surface, mut cache: Cache) -> Ctx needs { Win, Gp, Com, Disk } {
+    let reads = false
+    for i in s.items { if i.reads_background() { reads = true } }
+    let bg = if reads { s.composite(mut cache) } else { s.image }
+    // Versioni pari per l'immagine, dispari per il composto: la cache dell'offuscamento non le confonde
+    Ctx { bg, version: if bg == s.image { s.iver * 2 } else { s.comp_ver * 2 + 1 }, step: s.step_start }
+}
+/// L'immagine finale: sfondo più oggetti, senza maniglie.
+pub fn Surface.render(mut s: Surface, mut cache: Cache) -> Bmp needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    let _ = s.end_polyline()
+    let out = Bmp.new(s.image.w(), s.image.ht())
+    let g = Gfx.of(out)
+    paint_background(g, s.image)
+    let c = s.context(mut cache)
+    for i in s.items { i.draw(g, mut c, mut cache) }
+    g.free()
+    out
+}
+
+/// Disegna la parte `clip` della superficie; l'origine di `g` è il suo angolo in alto a sinistra.
+pub fn Surface.paint(mut s: Surface, g: Gfx, clip: Rect, dark: bool, mut cache: Cache) needs { Win, Gp, Com, Disk } {
+    let z = s.zoom
+    let src = RectF.ltrb(std.f32.floor(clip.x.to_f32() / z), std.f32.floor(clip.y.to_f32() / z),
+        fmin(s.image.w().to_f32(), std.f32.ceil(clip.right().to_f32() / z)), fmin(s.image.ht().to_f32(), std.f32.ceil(clip.bottom().to_f32() / z)))
+    paint_checker(g, clip, dark)
+    let st = g.save()
+    g.zoom(z)
+    g.pixel(PIXEL_HALF)
+    g.interp(if z >= 1.0 { INTERP_NEAREST } else { INTERP_BILINEAR })
+    if src.w > 0.0 && src.h > 0.0 { g.part(s.image, src, src, 0) }
+    g.pixel(PIXEL_DEFAULT)
+    g.smooth(true)
+    let c = s.context(mut cache)
+    c.zoom = z
+    let visible = src.inflate(2.0, 2.0)
+    // I numeri di passo si disegnano sempre: ognuno fa avanzare il contatore
+    for i in s.items { if i.kind == T_STEP || i.visual().hits(visible) { i.draw(g, mut c, mut cache) } }
+    g.restore(st)
+    g.smooth(false)
+    if s.crop is .Some(a) { s.paint_crop(g, a) }
+    if s.tool == T_CUTOUT { if s.cut_area() is .Some(a) { s.paint_cut(g, a) } }
+    if s.layer is .Some(l) { l.draw(g, z) }
+    if s.drag == D_BAND {
+        let r = s.band.scale(z).round()
+        g.fill(argb(40, 0, 120, 215), r)
+        g.frame(rgb(0, 120, 215), r)
+    }
+    for i in s.items { if s.picked(i.id) { s.paint_handles(g, i) } }
+    if s.pending_buttons() is .Some(b) {
+        g.smooth(true)
+        round_button(g, b.0, rgb(34, 160, 80), true)
+        round_button(g, b.1, rgb(205, 43, 43), false)
+        g.smooth(false)
+    }
+}
+/// Scacchiera da 8 pixel sotto l'immagine: le zone trasparenti si riconoscono.
+fn paint_checker(g: Gfx, clip: Rect, dark: bool) needs { Gp } {
+    let tile = Bmp.new(16, 16)
+    let t = Gfx.of(tile)
+    t.clear(if dark { rgb(58, 58, 62) } else { WHITE })
+    let other = if dark { rgb(44, 44, 48) } else { rgb(222, 222, 222) }
+    t.fill(other, rect(0, 0, 8, 8))
+    t.fill(other, rect(8, 8, 8, 8))
+    t.free()
+    let b = 0u64
+    let _ = Gp.brush_texture(tile.h, 0, mut b)
+    let _ = Gp.fill_rect_i(g.h, b, clip.x, clip.y, clip.w, clip.h)
+    Brush { h: b }.free()
+    tile.free()
+}
+fn grip_box(g: Gfx, r: RectF, fill: u32) needs { Gp } {
+    g.fill_f(fill, r)
+    let p = Pen.new(BLACK, 1.0)
+    g.box(p, r)
+    p.free()
+}
+fn Surface.grip_rect(s: Surface, p: PointF) -> RectF needs { Gp } {
+    rf(fclamp(p.x - GRIP / 2.0, 0.0, fmax(0.0, s.w().to_f32() - GRIP)), fclamp(p.y - GRIP / 2.0, 0.0, fmax(0.0, s.h().to_f32() - GRIP)), GRIP, GRIP)
+}
+fn Surface.crop_grip(s: Surface, a: Rect, n: i32) -> RectF needs { Gp } { s.grip_rect(box_handle(a.f().scale(s.zoom), n)) }
+fn Surface.cut_grip(s: Surface, a: Rect, n: i32) -> RectF needs { Gp } {
+    if s.cut_vertical { return s.grip_rect(pt((if n == 0 { a.x } else { a.right() }).to_f32() * s.zoom, s.h().to_f32() / 2.0)) }
+    s.grip_rect(pt(s.w().to_f32() / 2.0, (if n == 0 { a.y } else { a.bottom() }).to_f32() * s.zoom))
+}
+fn Surface.paint_crop(s: Surface, g: Gfx, crop: Rect) needs { Gp } {
+    let a = crop.f().scale(s.zoom).round()
+    let parts: Vec<Rect> = []
+    outside(rect(0, 0, s.w(), s.h()), a, mut parts)
+    for r in parts { g.fill(argb(130, 0, 0, 0), r) }
+    let edge = rect(a.x, a.y, a.w - 1, a.h - 1).f()
+    dashed_box(g, edge)
+    for n in 0..8i32 { grip_box(g, s.crop_grip(crop, n), WHITE) }
+}
+fn dashed_box(g: Gfx, r: RectF) needs { Gp } {
+    let a = Pen.new(BLACK, 1.0)
+    let b = Pen.new(WHITE, 1.0)
+    b.dashed()
+    g.box(a, r)
+    g.box(b, r)
+    a.free()
+    b.free()
+}
+/// La striscia che sparirà: scura, con i due bordi tratteggiati e una maniglia al centro di ciascuno.
+fn Surface.paint_cut(s: Surface, g: Gfx, cut: Rect) needs { Gp } {
+    let a = cut.f().scale(s.zoom).round()
+    g.fill(argb(150, 0, 0, 0), a)
+    let f = a.f()
+    let lines: [(PointF, PointF); 2] = if s.cut_vertical {
+        [(pt(f.x, f.y), pt(f.x, f.bottom())), (pt(f.right() - 1.0, f.y), pt(f.right() - 1.0, f.bottom()))]
+    } else { [(pt(f.x, f.y), pt(f.right(), f.y)), (pt(f.x, f.bottom() - 1.0), pt(f.right(), f.bottom() - 1.0))] }
+    let black = Pen.new(BLACK, 1.0)
+    let white = Pen.new(WHITE, 1.0)
+    white.dashed()
+    for l in lines {
+        g.line(black, l.0, l.1)
+        g.line(white, l.0, l.1)
+    }
+    black.free()
+    white.free()
+    for n in 0..2i32 { grip_box(g, s.cut_grip(cut, n), WHITE) }
+}
+fn Surface.paint_handles(s: Surface, g: Gfx, i: Item) needs { Gp } {
+    if !i.is_line() {
+        let p = Pen.new(rgb(0, 120, 215), 1.0)
+        p.dashed()
+        g.box(p, i.r.scale(s.zoom))
+        p.free()
+    }
+    if s.sel.len() != 1 { return }
+    for n in 0..i.handles() {
+        let p = i.handle(n)
+        grip_box(g, rf(p.x * s.zoom - GRIP / 2.0, p.y * s.zoom - GRIP / 2.0, GRIP, GRIP), if i.accent_handle(n) { rgb(255, 215, 0) } else { WHITE })
+    }
+}
+fn round_button(g: Gfx, r: Rect, fill: u32, confirm: bool) needs { Gp } {
+    let f = r.f()
+    g.disc(argb(70, 0, 0, 0), f.offset(0.0, 1.5))
+    g.disc(fill, f)
+    let ring = Pen.new(WHITE, fmax(1.5, f.w / 14.0))
+    g.ring(ring, f)
+    ring.free()
+    let p = Pen.round(WHITE, fmax(2.0, f.w / 9.0))
+    p.caps()
+    let a = f.w
+    if confirm { g.lines(p, [pt(f.x + a * 0.28, f.y + a * 0.52), pt(f.x + a * 0.44, f.y + a * 0.68), pt(f.x + a * 0.73, f.y + a * 0.35)]) } else {
+        g.line(p, pt(f.x + a * 0.33, f.y + a * 0.33), pt(f.x + a * 0.67, f.y + a * 0.67))
+        g.line(p, pt(f.x + a * 0.67, f.y + a * 0.33), pt(f.x + a * 0.33, f.y + a * 0.67))
+    }
+    p.free()
+}
+
+// ---- mouse ----------------------------------------------------------------------------------
+
+fn near(a: PointF, b: Point) -> bool { std.f32.abs(a.x - b.x.to_f32()) <= GRIP && std.f32.abs(a.y - b.y.to_f32()) <= GRIP }
+fn Surface.handle_at(s: Surface, c: Point) -> i32 {
+    if s.sel.len() != 1 { return -1 }
+    let .Some(i) = s.find(s.sel[0]) else { return -1 }
+    let n = s.items[i].handles() - 1
+    while n >= 0 {
+        let p = s.items[i].handle(n)
+        if near(pt(p.x * s.zoom, p.y * s.zoom), c) { return n }
+        n -= 1
+    }
+    -1
+}
+fn Surface.crop_handle_at(s: Surface, c: Point) -> i32 needs { Gp } {
+    let .Some(a) = s.crop else { return -1 }
+    let n: i32 = 7
+    while n >= 0 {
+        if near(s.crop_grip(a, n).center(), c) { return n }
+        n -= 1
+    }
+    -1
+}
+/// Il bordo della striscia sotto il puntatore (0 inizio, 1 fine) o -1: si prende in tutta la sua lunghezza.
+fn Surface.cut_edge_at(s: Surface, c: Point) -> i32 needs { Gp } {
+    let .Some(a) = s.cut_area() else { return -1 }
+    let v = (if s.cut_vertical { c.x } else { c.y }).to_f32()
+    let ds = std.f32.abs(v - (if s.cut_vertical { a.x } else { a.y }).to_f32() * s.zoom)
+    let de = std.f32.abs(v - (if s.cut_vertical { a.right() } else { a.bottom() }).to_f32() * s.zoom)
+    if fmin(ds, de) > GRIP { -1 } else if de <= ds { 1 } else { 0 }
+}
+fn Surface.item_at(s: Surface, p: PointF) -> u64 needs { Gp } {
+    let n = s.items.len()
+    while n > 0 {
+        n -= 1
+        if s.items[n].hit(p, 4.0 / s.zoom) { return s.items[n].id }
+    }
+    0
+}
+fn drag_start(mut s: Surface, kind: i32) { s.drag = kind }
+
+pub fn Surface.right_down(mut s: Surface, c: Point) needs { Win, Gp, Com, Disk } {
+    s.commit_text()
+    if s.end_polyline() { return }
+    let id = s.item_at(s.to_image(c))
+    if id != 0 && !s.picked(id) { s.select([id]) }
+    s.ev.context = .Some(c)
+}
+
+pub fn Surface.mouse_down(mut s: Surface, c: Point, shift: bool, mut cache: Cache) needs { Win, Gp, Com, Disk } {
+    if s.pending_buttons() is .Some(b) {
+        if b.0.has(c) { return s.confirm_pending() }
+        if b.1.has(c) { return s.cancel_pending() }
+    }
+    s.commit_text()
+    let p = s.to_image(c)
+    if s.layer.is_some() {
+        // Modalità testo: clic su una parola la seleziona, il trascinamento estende la selezione, il vuoto deseleziona
+        let .Some(l0) = std.mem.take(mut s.layer) else { return }
+        let l = l0.clone()
+        let hit = l.hit(p)
+        if hit >= 0 {
+            s.text_anchor = hit
+            l.select(hit, hit)
+            s.drag = D_TEXT
+        } else { l.clear() }
+        s.layer = .Some(move l)
+        return
+    }
+    if s.building != 0 {
+        // Spezzata in costruzione: il clic fissa il vertice mobile e ne aggiunge uno nuovo
+        let .Some(i) = s.find(s.building) else { return }
+        let n = s.items[i].pts.len()
+        let prev = s.items[i].pts[n - 2]
+        let v = if shift { snap_angle(prev, p) } else { p }
+        s.items[i].pts[n - 1] = v
+        if distance(v, prev) * s.zoom >= 3.0 { s.items[i].pts.push(v) }
+        s.items[i].update_bounds()
+        return
+    }
+    s.start = p
+    s.last = p
+    s.moved = false
+    s.before = .Some(s.snapshot())
+    if s.tool != T_CROP && s.tool != T_CUTOUT {
+        s.grip = s.handle_at(c)
+        if s.grip >= 0 {
+            if s.find(s.sel[0]) is .Some(i) { s.origin = .Some(s.items[i].clone()) }
+            s.drag = D_HANDLE
+            return
+        }
+        let hit = s.item_at(p)
+        if s.tool == T_SELECT || (hit != 0 && s.picked(hit)) {
+            if hit == 0 {
+                if !shift { s.select([]) }
+                s.band = rf(p.x, p.y, 0.0, 0.0)
+                s.drag = D_BAND
+                return
+            }
+            if shift {
+                let sel: Vec<u64> = []
+                for id in s.sel { if id != hit { sel.push(id) } }
+                if sel.len() == s.sel.len() { sel.push(hit) }
+                s.sel = sel
+                s.ev.changed = true
+            } else if !s.picked(hit) { s.select([hit]) }
+            s.before = .Some(s.snapshot())
+            s.drag = D_MOVE
+            return
+        }
+    }
+    if s.tool == T_CROP {
+        s.grip = s.crop_handle_at(c)
+        if s.crop is .Some(a) {
+            s.crop_start = a
+            if s.grip >= 0 {
+                s.drag = D_CROP_HANDLE
+                return
+            }
+            if a.has(round_point(p)) {
+                s.drag = D_CROP_MOVE
+                return
+            }
+        }
+        s.crop = .None
+        s.drag = D_CROP
+        return
+    }
+    if s.tool == T_CUTOUT {
+        s.grip = s.cut_edge_at(c)
+        if s.cut is .Some(r) {
+            s.cut_start = r
+            if s.grip >= 0 {
+                s.drag = D_CUT_EDGE
+                return
+            }
+            if s.cut_area() is .Some(a) {
+                if a.has(round_point(p)) {
+                    s.drag = D_CUT_MOVE
+                    return
+                }
+            }
+        }
+        s.cut = .None
+        s.drag = D_CUT
+        s.ev.changed = true
+        return
+    }
+    if s.tool == T_STAMP && s.stamp.is_empty() {
+        s.ev.stamp = true
+        return
+    }
+    let id = s.create(s.tool, p, mut cache)
+    if s.tool == T_STEP || s.tool == T_STAMP {
+        let b = s.take_before()
+        s.finish(id, move b)
+        return
+    }
+    if s.tool == T_POLYLINE {
+        s.building = id
+        s.ev.changed = true
+        return
+    }
+    s.drag = D_CREATE
+}
+fn Surface.take_before(mut s: Surface) -> Snap {
+    match std.mem.take(mut s.before) { .Some(b) => b.clone(), .None => s.snapshot() }
+}
+
+/// Chiude la spezzata in costruzione. false se non ce n'era una.
+pub fn Surface.end_polyline(mut s: Surface) -> bool needs { Win, Gp, Com, Disk } {
+    if s.building == 0 { return false }
+    let id = s.building
+    s.building = 0
+    let .Some(i) = s.find(id) else { return true }
+    let _ = s.items[i].pts.pop() ?? PointF {}
+    if s.items[i].pts.len() < 2 {
+        s.remove([id])
+        s.sel.clear()
+        s.ev.changed = true
+        return true
+    }
+    s.items[i].update_bounds()
+    let b = s.take_before()
+    s.commit("", move b)
+    true
+}
+
+fn Surface.create(mut s: Surface, tool: i32, p: PointF, mut cache: Cache) -> u64 needs { Win, Gp, Com, Disk } {
+    let id = s.new_id()
+    let i = Item { id, kind: tool, st: s.styles[tool.to_u64()].clone(), r: rf(p.x, p.y, 0.0, 0.0), a: p, b: p }
+    match tool {
+        T_FREEHAND => { i.add_point(p) }
+        // Il primo vertice è fisso, l'ultimo segue il mouse
+        T_POLYLINE => { i.pts = [p, p] }
+        T_STEP => {
+            i.r = rf(p.x - 15.0, p.y - 15.0, 30.0, 30.0)
+            if i.st.step == 2 { i.r = rf(i.r.x, i.r.y - 6.0, i.r.w, i.r.h + 8.0) }
+        }
+        T_STAMP => {
+            i.stamp = s.stamp.clone()
+            let z = stamp_size(s.stamp, s.stamp_scale, mut cache)
+            i.r = rf(p.x - z.x / 2.0, p.y - z.y / 2.0, z.x, z.y)
+        }
+        _ => {}
+    }
+    s.items.push(move i)
+    s.sel = [id]
+    id
+}
+/// Dà forma all'oggetto in creazione tra il punto di partenza e quello corrente.
+fn shape_item(mut i: Item, a: PointF, b0: PointF, shift: bool) {
+    if i.is_line() {
+        i.set_points(a, if shift { snap_angle(a, b0) } else { b0 })
+        return
+    }
+    if i.kind == T_FREEHAND {
+        i.add_point(b0)
+        return
+    }
+    let b = b0
+    if shift {
+        let side = fmax(std.f32.abs(b.x - a.x), std.f32.abs(b.y - a.y))
+        b = pt(a.x + fsign(b.x - a.x) * side, a.y + fsign(b.y - a.y) * side)
+    }
+    i.r = from_corners(a, b)
+    if i.kind == T_BUBBLE { i.a = pt(i.r.x + i.r.w * 0.25, i.r.bottom() + 30.0) }
+}
+/// Chiude la creazione: dimensione minima, passo nella cronologia e, per i testi, apertura della casella.
+fn Surface.finish(mut s: Surface, id: u64, move before: Snap) needs { Win, Gp, Com, Disk } {
+    let .Some(k) = s.find(id) else { return }
+    let i = s.items[k].clone()
+    let small = i.r.w < 5.0 || i.r.h < 5.0
+    match i.kind {
+        T_LINE | T_ARROW => {
+            let a = i.a
+            if distance(a, i.b) < 5.0 { i.set_points(a, pt(a.x + 25.0, a.y)) }
+        }
+        T_TEXT | T_BUBBLE => {
+            if small {
+                // La larghezza iniziale cresce col carattere: con gli stili grandi il testo non va a capo dopo due parole
+                let px = i.st.px()
+                i.r = rf(i.r.x, i.r.y, fmax(if i.kind == T_BUBBLE { 200.0 } else { 160.0 }, px * 10.0), px * 1.4 + 12.0 + i.st.thickness.to_f32() * 2.0)
+                if i.kind == T_BUBBLE { i.a = pt(i.r.x + 40.0, i.r.bottom() + 30.0) }
+            }
+        }
+        T_MAGNIFIER => {
+            let r0 = i.r
+            i.place(r0, s.image.w(), s.image.ht())
+        }
+        T_FREEHAND | T_STEP | T_POLYLINE | T_STAMP => {}
+        _ => { if i.r.w < 5.0 && i.r.h < 5.0 { i.r = rf(i.r.x, i.r.y, 25.0, 25.0) } }
+    }
+    let text = i.is_text()
+    s.items[k] = move i
+    if text {
+        s.pending = [id]
+        s.begin_text(id, .Some(move before))
+    } else { s.commit("", move before) }
+}
+/// Invio: l'oggetto dello strumento corrente a 160×80 al centro della vista.
+pub fn Surface.create_default(mut s: Surface, c: PointF, mut cache: Cache) needs { Win, Gp, Com, Disk } {
+    if s.tool == T_SELECT || s.tool == T_CROP || s.tool == T_CUTOUT || s.tool == T_FREEHAND || s.tool == T_POLYLINE { return }
+    if s.tool == T_STAMP && s.stamp.is_empty() {
+        s.ev.stamp = true
+        return
+    }
+    s.commit_text()
+    let b = s.snapshot()
+    if s.tool == T_STAMP {
+        let id = s.create(s.tool, c, mut cache)
+        return s.finish(id, move b)
+    }
+    let a = pt(c.x - 80.0, c.y - 40.0)
+    let id = s.create(s.tool, a, mut cache)
+    if s.find(id) is .Some(k) { shape_item(mut s.items[k], a, pt(c.x + 80.0, c.y + 40.0), false) }
+    s.finish(id, move b)
+}
+
+/// true se bisogna ridisegnare.
+pub fn Surface.mouse_move(mut s: Surface, c: Point, shift: bool, ctrl: bool) -> bool needs { Gp } {
+    let p = s.to_image(c)
+    let w = s.image.w()
+    let h = s.image.ht()
+    let d = s.start
+    match s.drag {
+        D_NONE => {
+            if s.building == 0 { return false }
+            let .Some(i) = s.find(s.building) else { return false }
+            let n = s.items[i].pts.len()
+            s.items[i].pts[n - 1] = if shift { snap_angle(s.items[i].pts[n - 2], p) } else { p }
+            s.items[i].update_bounds()
+            return true
+        }
+        D_TEXT => {
+            if std.mem.take(mut s.layer) is .Some(l0) {
+                let l = l0.clone()
+                let n = l.nearest(p)
+                if n >= 0 { l.select(s.text_anchor, n) }
+                s.layer = .Some(move l)
+            }
+        }
+        D_MOVE => {
+            let dx = p.x - s.last.x
+            let dy = p.y - s.last.y
+            if dx == 0.0 && dy == 0.0 { return false }
+            for i in 0..s.items.len() { if s.picked(s.items[i].id) { s.items[i].shift(dx, dy) } }
+            s.moved = true
+        }
+        D_HANDLE => {
+            if s.find(s.sel[0]) is .Some(i) { if s.origin is .Some(o) { s.items[i].move_handle(s.grip, o, p, shift, ctrl) } }
+            s.moved = true
+        }
+        D_CREATE => { if s.find(s.sel[0]) is .Some(i) { shape_item(mut s.items[i], d, p, shift) } }
+        D_BAND => { s.band = from_corners(d, p) }
+        D_CROP => { s.crop = .Some(from_corners(d, p).round().cross(rect(0, 0, w, h))) }
+        D_CROP_HANDLE => { s.crop = .Some(resize_crop(s.crop_start, s.grip, p, w, h)) }
+        D_CROP_MOVE => {
+            let a = s.crop_start
+            s.crop = .Some(rect(iclamp(a.x + iround(p.x - d.x), 0, w - a.w), iclamp(a.y + iround(p.y - d.y), 0, h - a.h), a.w, a.h))
+        }
+        D_CUT => {
+            // Il gesto decide: più largo che alto = fascia orizzontale, più alto che largo = colonna
+            let r = from_corners(d, p).round().cross(rect(0, 0, w, h))
+            s.cut = .Some(r)
+            s.cut_vertical = r.h > r.w
+        }
+        _ => {
+            let v = s.cut_vertical
+            let size = if v { w } else { h }
+            let r = s.cut_start
+            let a = if v { r.x } else { r.y }
+            let b = if v { r.right() } else { r.bottom() }
+            let lo = a
+            let hi = b
+            if s.drag == D_CUT_EDGE {
+                let q = iclamp(iround(if v { p.x } else { p.y }), 0, size)
+                if s.grip == 0 { a = q } else { b = q }
+                lo = imin(a, b)
+                hi = imin(imax(imax(a, b), lo + 1), size)
+            } else {
+                lo = iclamp(a + iround(if v { p.x - d.x } else { p.y - d.y }), 0, size - (b - a))
+                hi = lo + b - a
+            }
+            s.cut = .Some(if v { Rect.ltrb(lo, r.y, hi, r.bottom()) } else { Rect.ltrb(r.x, lo, r.right(), hi) })
+        }
+    }
+    s.last = p
+    true
+}
+/// La cornice di ritaglio dopo aver trascinato una maniglia; superare il bordo opposto la inverte.
+fn resize_crop(r: Rect, n: i32, p: PointF, w: i32, h: i32) -> Rect {
+    let x = iclamp(iround(p.x), 0, w)
+    let y = iclamp(iround(p.y), 0, h)
+    let l = if n == 0 || n == 6 || n == 7 { x } else { r.x }
+    let t = if n <= 2 { y } else { r.y }
+    let rr = if n >= 2 && n <= 4 { x } else { r.right() }
+    let b = if n >= 4 && n <= 6 { y } else { r.bottom() }
+    let a = Rect.ltrb(imin(l, rr), imin(t, b), imax(l, rr), imax(t, b))
+    rect(a.x, a.y, imax(1, a.w), imax(1, a.h)).cross(rect(0, 0, w, h))
+}
+pub fn Surface.mouse_up(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    let d = s.drag
+    s.drag = D_NONE
+    match d {
+        D_MOVE | D_HANDLE => {
+            if s.moved {
+                let b = s.take_before()
+                s.commit("", move b)
+            }
+        }
+        D_CREATE => {
+            let b = s.take_before()
+            let id = s.sel[0]
+            s.finish(id, move b)
+        }
+        D_BAND => {
+            let ids: Vec<u64> = []
+            for i in s.items { if i.r.hits(s.band) { ids.push(i.id) } }
+            s.select(ids)
+        }
+        D_CROP => { if s.crop is .Some(a) { if a.w < 3 || a.h < 3 { s.crop = .Some(s.image.full()) } } }
+        D_CUT => {
+            // Un clic o una striscia di 1 px non bastano
+            if s.cut_area() is .Some(a) { if (if s.cut_vertical { a.w } else { a.h }) < 2 { s.cut = .None } }
+        }
+        _ => {}
+    }
+    if d != D_NONE && d != D_TEXT { s.ev.changed = true }
+}
+pub fn Surface.double_click(mut s: Surface, c: Point) needs { Win, Gp, Com, Disk } {
+    let p = s.to_image(c)
+    if s.layer.is_some() {
+        if std.mem.take(mut s.layer) is .Some(l0) {
+            let l = l0.clone()
+            l.select_line(l.hit(p))
+            s.layer = .Some(move l)
+        }
+        return
+    }
+    if s.end_polyline() { return }
+    let id = s.item_at(p)
+    let .Some(i) = s.find(id) else { return }
+    if s.items[i].is_text() {
+        s.drag = D_NONE
+        s.select([id])
+        s.begin_text(id, .None)
+    }
+}
+
+pub const CUR_ARROW: i32 = 32512
+pub const CUR_IBEAM: i32 = 32513
+pub const CUR_CROSS: i32 = 32515
+pub const CUR_NWSE: i32 = 32642
+pub const CUR_NESW: i32 = 32643
+pub const CUR_WE: i32 = 32644
+pub const CUR_NS: i32 = 32645
+pub const CUR_ALL: i32 = 32646
+pub const CUR_HAND: i32 = 32649
+fn handle_cursor(n: i32) -> i32 { match n { 0 | 4 => CUR_NWSE, 2 | 6 => CUR_NESW, 1 | 5 => CUR_NS, _ => CUR_WE } }
+/// Il cursore di Windows adatto al punto.
+pub fn Surface.cursor(s: Surface, c: Point) -> i32 needs { Gp } {
+    let p = s.to_image(c)
+    if s.layer is .Some(l) { return if l.hit(p) >= 0 { CUR_IBEAM } else { CUR_ARROW } }
+    if s.pending_buttons() is .Some(b) { if b.0.has(c) || b.1.has(c) { return CUR_HAND } }
+    if s.tool == T_CROP {
+        let n = s.crop_handle_at(c)
+        if n >= 0 { return handle_cursor(n) }
+        if s.crop is .Some(a) { if a.has(round_point(p)) { return CUR_ALL } }
+        return CUR_CROSS
+    }
+    if s.tool == T_CUTOUT {
+        if s.cut_edge_at(c) >= 0 { return if s.cut_vertical { CUR_WE } else { CUR_NS } }
+        if s.cut_area() is .Some(a) { if a.has(round_point(p)) { return CUR_ALL } }
+        return CUR_CROSS
+    }
+    let n = s.handle_at(c)
+    if n >= 0 {
+        if s.find(s.sel[0]) is .Some(i) { if s.items[i].is_line() || s.items[i].kind == T_POLYLINE || s.items[i].accent_handle(n) { return CUR_HAND } }
+        return handle_cursor(n)
+    }
+    let hit = s.item_at(p)
+    if hit != 0 && (s.tool == T_SELECT || s.picked(hit)) { return CUR_ALL }
+    if s.tool == T_SELECT { CUR_ARROW } else { CUR_CROSS }
+}
+
+// ---- modifica del testo ---------------------------------------------------------------------
+
+/// Comincia a scrivere in un oggetto di testo: la finestra mette una casella sopra l'oggetto e ne copia il testo in `draft`.
+fn Surface.begin_text(mut s: Surface, id: u64, move before: Option<Snap>) {
+    let .Some(i) = s.find(id) else { return }
+    s.edit_before = match before { .Some(b) => .Some(b.clone()), .None => .Some(s.snapshot()) }
+    s.editing = id
+    s.draft = s.items[i].text.clone()
+    s.items[i].hidden = true
+    s.ev.changed = true
+}
+fn trim_end(t0: str) -> str {
+    let n = t0.len()
+    while n > 0 && t0.byte(n - 1) <= 32 { n -= 1 }
+    t0[0..n].clone()
+}
+pub fn Surface.commit_text(mut s: Surface) needs { Win, Gp, Com, Disk } {
+    if s.editing == 0 { return }
+    let id = s.editing
+    s.editing = 0
+    let text = trim_end(s.draft.replace("\r\n", "\n"))
+    let before = match std.mem.take(mut s.edit_before) { .Some(b) => b.clone(), .None => s.snapshot() }
+    let .Some(i) = s.find(id) else { return }
+    s.items[i].hidden = false
+    let known = false
+    for o in before.items { if o.id == id { known = true } }
+    let changed = !known || s.items[i].text != text
+    s.items[i].text = text.clone()
+    if text.is_empty() {
+        s.remove([id])
+        s.sel.clear()
+    } else { s.items[i].grow_to_fit() }
+    for k in 0..before.items.len() { before.items[k].hidden = false }
+    if changed && (!text.is_empty() || before.items.len() != s.items.len()) { s.commit("", move before) } else { s.ev.changed = true }
+}
+/// La casella di testo in pixel della superficie, col carattere ingrandito dallo zoom.
+pub fn Surface.text_box(s: Surface) -> Option<(Rect, Item)> {
+    let .Some(i) = s.find(s.editing) else { return .None }
+    let a = s.items[i].text_area().scale(s.zoom)
+    .Some((rf(a.x, a.y, fmax(40.0, a.w), fmax(s.items[i].st.px() * s.zoom * 1.4, a.h)).round(), s.items[i].clone()))
+}
+
+fn test_drag(mut s: Surface, a: Point, b: Point, mut c: Cache) needs { Win, Gp, Com, Disk } {
+    s.mouse_down(a, false, mut c)
+    let _ = s.mouse_move(Point { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, false, false)
+    let _ = s.mouse_move(b, false, false)
+    s.mouse_up()
+}
+fn test_at(x: i32, y: i32) -> Point { Point { x, y } }
+test "draw move undo and redo" {
+    provide { std.Unsafe, Win, Gp, Com, Disk } {
+        assert gdiplus_start()
+        let c = Cache {}
+        let s = Surface.new(gradient(200, 100))
+        s.set_tool(T_RECT)
+        test_drag(mut s, test_at(10, 10), test_at(60, 40), mut c)
+        assert s.items.len() == 1 && s.items[0].r == rf(10.0, 10.0, 50.0, 30.0) && s.pending_visible()
+        s.set_tool(T_SELECT)
+        s.confirm_pending()
+        test_drag(mut s, test_at(22, 10), test_at(42, 10), mut c)
+        assert s.items[0].r.x == 30.0
+        s.undo()
+        assert s.items[0].r.x == 10.0
+        s.undo()
+        assert s.items.is_empty() && s.hist.undo.is_empty()
+        s.redo()
+        s.redo()
+        assert s.items[0].r.x == 30.0
+        s.nudge(1.0, 0.0)
+        s.nudge(1.0, 0.0)
+        s.undo()
+        assert s.items[0].r.x == 30.0
+        s.select_all()
+        s.add_copies(s.selected_items())
+        assert s.items.len() == 2 && s.items[1].r.x == 40.0 && s.items[0].id != s.items[1].id
+        s.reorder(-2)
+        assert s.items[0].r.x == 40.0
+        s.cancel_pending()
+        assert s.items.len() == 1
+        let out = s.render(mut c)
+        assert out.w() == 200 && out.pixel(199, 99) == s.image.pixel(199, 99)
+        s.free()
+    }
+}
+test "canvas grows and crop follows objects" {
+    provide { std.Unsafe, Win, Gp, Com, Disk } {
+        assert gdiplus_start()
+        let c = Cache {}
+        let s = Surface.new(gradient(100, 100))
+        s.add_image(gradient(50, 50), pt(0.0, 50.0))
+        assert s.image.w() == 125 && s.items[0].r.x == 0.0 && s.ev.grown.is_some()
+        let comp = s.composite(mut c)
+        assert comp != s.image && alpha_of(s.image.pixel(0, 50)) == 0 && alpha_of(comp.pixel(5, 50)) == 255
+        s.undo()
+        assert s.image.w() == 100 && s.items.is_empty()
+        s.redo()
+        s.set_tool(T_CROP)
+        s.crop = .Some(rect(10, 30, 60, 40))
+        s.apply_crop()
+        assert s.image.w() == 60 && s.image.ht() == 40 && s.items[0].r == rf(0.0, 0.0, 40.0, 40.0) && s.items[0].img.w() == 40
+        s.rotate(true)
+        assert s.image.w() == 40 && s.items[0].img.w() == 40
+        s.set_tool(T_CUTOUT)
+        test_drag(mut s, test_at(0, 10), test_at(39, 20), mut c)
+        assert s.can_cut() && !s.cut_vertical
+        s.apply_cut()
+        assert s.image.ht() == 50 && s.tool == T_SELECT
+        s.free()
+    }
+}
+test "text editing is one step" {
+    provide { std.Unsafe, Win, Gp, Com, Disk } {
+        assert gdiplus_start()
+        let c = Cache {}
+        let s = Surface.new(gradient(300, 200))
+        s.set_tool(T_TEXT)
+        test_drag(mut s, test_at(10, 10), test_at(11, 11), mut c)
+        assert s.editing != 0 && s.busy()
+        s.draft = "Ciao\r\nmondo  "
+        s.commit_text()
+        assert s.items[0].text == "Ciao\nmondo" && s.items[0].r.h > 40.0 && !s.items[0].hidden
+        s.undo()
+        assert s.items.is_empty()
+        test_drag(mut s, test_at(10, 10), test_at(11, 11), mut c)
+        s.commit_text()
+        assert s.items.is_empty() && !s.hist.redo.is_empty()
+        s.set_tool(T_POLYLINE)
+        s.mouse_down(test_at(10, 10), false, mut c)
+        let _ = s.mouse_move(test_at(50, 10), false, false)
+        s.mouse_down(test_at(50, 10), false, mut c)
+        let _ = s.mouse_move(test_at(50, 60), false, false)
+        s.mouse_down(test_at(50, 60), false, mut c)
+        assert s.end_polyline() && s.items[0].pts.len() == 3
+        s.change_style("Thickness", "9")
+        assert s.items[0].st.thickness == 9 && s.styles[T_POLYLINE.to_u64()].thickness == 9
+        s.free()
+    }
+}

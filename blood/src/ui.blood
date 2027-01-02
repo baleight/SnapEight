@@ -1,0 +1,415 @@
+/// Gli elementi dell'interfaccia: ogni finestra è un elenco di `Spot` (rettangolo, aspetto, testo, icona) disegnato in una
+/// bitmap di appoggio. Le forme passano da GDI+, i testi da GDI (Segoe UI 9 pt, come le finestre di Windows).
+namespace snap
+
+/// Solo testo.
+pub const K_LABEL: i32 = 0
+/// Pulsante piatto delle barre, con icona e/o testo; `on`: voce attiva.
+pub const K_FLAT: i32 = 1
+/// Pulsante pieno d'accento.
+pub const K_PRIMARY: i32 = 2
+/// Pulsante con fondo chiaro e bordo sottile.
+pub const K_STANDARD: i32 = 3
+pub const K_TOGGLE: i32 = 4
+pub const K_COMBO: i32 = 5
+pub const K_NUMBER: i32 = 6
+/// Campo di testo: il bordo; dentro c'è un EDIT di Windows.
+pub const K_FIELD: i32 = 7
+pub const K_SWATCH: i32 = 8
+pub const K_CARD: i32 = 9
+/// Voce della navigazione a sinistra, e della riga in alto.
+pub const K_NAV: i32 = 10
+pub const K_NAVTOP: i32 = 11
+pub const K_LINK: i32 = 12
+pub const K_CHECK: i32 = 13
+/// Fascia di colore pieno, e lineetta.
+pub const K_FILL: i32 = 14
+pub const K_SLIDER: i32 = 15
+/// Casella che registra una combinazione di tasti.
+pub const K_KEYS: i32 = 16
+
+pub const F_NORMAL: i32 = 0
+pub const F_BOLD: i32 = 1
+pub const F_TITLE: i32 = 2
+pub const F_HEADING: i32 = 3
+pub const F_ITALIC: i32 = 4
+
+pub struct Spot {
+    id: i32 = 0, r: Rect = Rect {}, kind: i32 = 0, text: str = "", icon: str = "", tool: i32 = -1, on: bool = false, off: bool = false,
+    tip: str = "", color: u32 = 0, back: u32 = 0, arrow: bool = false, center: bool = false, right: bool = false, font: i32 = 0, wrap: bool = false,
+    /// Valore di un cursore, da 0 a 1.
+    value: f32 = 0.0,
+    /// Il segno nell'angolo degli strumenti con stili rapidi, e il numero dentro l'icona dei passi.
+    corner: bool = false, label: str = "1",
+}
+
+pub struct Ui {
+    h: u64 = 0, dpi: i32 = 96, pal: Palette = Palette {}, fonts: [u64; 5] = [0; 5], back: Dib = Dib {}, hot: i32 = 0, down: i32 = 0,
+    focus: i32 = 0, keyboard: bool = false, tracking: bool = false, spots: Vec<Spot> = [],
+    /// Le cifre che si stanno scrivendo nella casella numerica col fuoco.
+    typed: str = "",
+}
+fn ui_font(points: f32, weight: i32, face: str, dpi: i32) -> u64 needs { Win } {
+    Win.create_font(0 - iround(points * dpi.to_f32() / 72.0), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, wide(face))
+}
+pub fn Ui.new(h: u64, pal: Palette) -> Ui needs { Win } {
+    let d = imax(96, Win.dpi_for_window(h).to_i32())
+    Ui { h, dpi: d, pal, fonts: [ui_font(9.0, 400, "Segoe UI", d), ui_font(9.0, 700, "Segoe UI", d), ui_font(12.0, 700, "Segoe UI", d), ui_font(15.0, 600, "Segoe UI Semibold", d), Win.create_font(0 - iround(9.0 * d.to_f32() / 72.0), 0, 0, 0, 400, 1, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI"))] }
+}
+pub fn Ui.free(mut u: Ui) needs { Win } {
+    for f in u.fonts { let _ = Win.delete_object(f) }
+    if u.back.dc != 0 { u.back.free() }
+    u.back = Dib {}
+}
+/// Una misura a 96 dpi, in pixel di questa finestra.
+pub fn Ui.u(u: Ui, v: i32) -> i32 { v * u.dpi / 96 }
+pub fn Ui.unit(u: Ui) -> f32 { u.dpi.to_f32() / 96.0 }
+pub fn Ui.measure(u: Ui, s: str, font: i32, width: i32) -> (i32, i32) needs { Win } {
+    if s.is_empty() { return (0, 0) }
+    let dc = Win.get_dc(0)
+    let old = Win.select_object(dc, u.fonts[font.to_u64()])
+    let r = RECT { r: imax(1, width) }
+    let w = utf16(s)
+    // Una riga sola, oppure con i ritorni a capo; il carattere & è testo normale
+    let flags: u32 = if width > 0 { 0x0C10 } else { 0x0C00 }
+    let _ = Win.draw_text(dc, w, w.len().to_i32(), mut r, flags)
+    let _ = Win.select_object(dc, old)
+    let _ = Win.release_dc(0, dc)
+    (r.r, r.b)
+}
+pub fn Ui.text_w(u: Ui, s: str) -> i32 needs { Win } { u.measure(s, 0, 0).0 }
+pub fn Ui.client(u: Ui) -> Rect needs { Win } { client_rect(u.h) }
+pub fn client_rect(h: u64) -> Rect needs { Win } {
+    let r = RECT {}
+    let _ = Win.get_client_rect(h, mut r)
+    r.rect()
+}
+pub fn redraw(h: u64) needs { Win } { let _ = Win.invalidate(h, .None, 0) }
+pub fn redraw_rect(h: u64, r: Rect) needs { Win } { let _ = Win.invalidate(h, .Some(RECT.of(r)), 0) }
+
+/// Prepara la bitmap di appoggio grande quanto la finestra e la riempie del colore di fondo.
+pub fn Ui.begin(mut u: Ui, back: u32) -> Gfx needs { Win, Gp } {
+    let c = u.client()
+    if u.back.w < c.w || u.back.h < c.h || u.back.dc == 0 {
+        if u.back.dc != 0 { u.back.free() }
+        u.back = Dib.new(imax(1, c.w), imax(1, c.h))
+    }
+    let g = Gfx.dc(u.back.dc)
+    g.clear(back)
+    g
+}
+pub fn Ui.show(u: Ui, dc: u64, clip: Rect) needs { Win } {
+    let _ = Win.bitblt(dc, clip.x, clip.y, clip.w, clip.h, u.back.dc, clip.x, clip.y, 0x00CC0020)
+}
+pub fn half(r: Rect) -> RectF { rf(r.x.to_f32() + 0.5, r.y.to_f32() + 0.5, r.w.to_f32() - 1.0, r.h.to_f32() - 1.0) }
+
+fn Ui.icon_size(u: Ui) -> i32 { u.u(20) }
+fn has_icon(s: Spot) -> bool { !s.icon.is_empty() || s.tool >= 0 }
+
+/// Le forme di un elemento (GDI+).
+pub fn Ui.shape(u: Ui, g: Gfx, s: Spot) needs { Win, Gp } {
+    let p = u.pal
+    let back = if s.back != 0 { s.back } else { p.background }
+    let n = u.unit()
+    let radius = 4.0 * n
+    let r = half(s.r)
+    let hot = u.hot == s.id && s.id != 0 && !s.off
+    let down = hot && u.down == s.id
+    match s.kind {
+        K_FLAT => {
+            if s.on { fill_round(g, p.selected_on(back), r, radius) }
+            if hot { fill_round(g, if down { p.pressed() } else { p.hover() }, r, radius) }
+            if s.on {
+                if s.right { accent_bar(g, p, r, n, 16.0) } else {
+                    let w = fmin(16.0 * n, r.w - 4.0 * n)
+                    fill_round(g, p.accent, rf(r.x + (r.w - w) / 2.0, r.bottom() - 3.0 * n, w, 3.0 * n), 1.5 * n)
+                }
+            }
+        }
+        K_PRIMARY | K_STANDARD => {
+            let main = s.kind == K_PRIMARY && !s.off
+            let c = if s.off { blend(back, p.text, 0.06) } else if main { if down { p.accent_pressed() } else if hot { p.accent_hover() } else { p.accent } } else if down { blend(p.field, back, 0.5) } else if hot { p.hover_on(p.field) } else { p.field }
+            fill_round(g, c, r, radius)
+            if !main { draw_round(g, p.border, r, radius, 1.0) }
+            if u.focus == s.id && u.keyboard { draw_round(g, if main { p.accent_text } else { p.text }, r.inflate(-2.0 * n, -2.0 * n), fmax(1.0, 2.0 * n), 1.0) }
+        }
+        K_TOGGLE => {
+            let t = rf(s.r.right().to_f32() - 42.0 * n, s.r.y.to_f32() + (s.r.h.to_f32() - 20.0 * n) / 2.0, 40.0 * n, 20.0 * n)
+            let k = (if hot { 14.0f32 } else { 12.0 }) * n
+            g.smooth(true)
+            if s.on {
+                fill_round(g, if hot { p.accent_hover() } else { p.accent }, t, t.h / 2.0)
+                g.disc(p.accent_text, rf(t.right() - 4.0 * n - (12.0 * n + k) / 2.0, t.y + (t.h - k) / 2.0, k, k))
+            } else {
+                if hot { fill_round(g, p.hover(), t, t.h / 2.0) }
+                let o = t.inflate(-0.5, -0.5)
+                draw_round(g, blend(back, p.text, 0.55), o, o.h / 2.0, 1.0)
+                g.disc(blend(back, p.text, 0.75), rf(t.x + 4.0 * n + (12.0 * n - k) / 2.0, t.y + (t.h - k) / 2.0, k, k))
+            }
+            if u.focus == s.id && u.keyboard {
+                let ring = t.inflate(1.5 * n, 1.5 * n)
+                draw_round(g, p.text, ring, ring.h / 2.0, 1.0)
+            }
+        }
+        K_COMBO | K_NUMBER | K_FIELD | K_KEYS => {
+            fill_round(g, if hot && s.kind == K_COMBO { p.hover_on(p.field) } else { p.field }, r, radius)
+            draw_round(g, if u.focus == s.id && s.kind != K_COMBO { p.accent } else { p.border }, r, radius, 1.0)
+            if s.kind == K_COMBO {
+                let i = u.u(16)
+                paint_symbol(g, SYM_CHEVRON_DOWN, rect(s.r.right() - i - u.u(6), s.r.y + (s.r.h - i) / 2, i, i).f(), if s.off { p.muted } else { p.text })
+            }
+            if s.kind == K_NUMBER {
+                // Le due freccette: su e giù nella metà destra
+                let x = s.r.right().to_f32() - 11.0 * n
+                let y = s.r.y.to_f32() + s.r.h.to_f32() / 2.0
+                let pen = Pen.new(if s.off { p.muted } else { p.text }, 1.2 * n)
+                g.smooth(true)
+                g.lines(pen, [pt(x - 3.0 * n, y - 3.0 * n), pt(x, y - 6.0 * n), pt(x + 3.0 * n, y - 3.0 * n)])
+                g.lines(pen, [pt(x - 3.0 * n, y + 3.0 * n), pt(x, y + 6.0 * n), pt(x + 3.0 * n, y + 3.0 * n)])
+                pen.free()
+            }
+        }
+        K_SWATCH => {
+            if hot { fill_round(g, p.hover(), r, radius) }
+            let i = u.u(16)
+            paint_swatch(g, rect(if s.text.is_empty() { s.r.x + (s.r.w - i) / 2 } else { s.r.x + u.u(6) }, s.r.y + (s.r.h - i) / 2, i, i).f(), s.color, s.on)
+        }
+        K_CARD => {
+            fill_round(g, p.card, r, radius)
+            draw_round(g, p.line, r, radius, 1.0)
+        }
+        K_NAV | K_NAVTOP => {
+            let f = s.r.f()
+            if s.on { fill_round(g, p.selected_on(back), f, radius) } else if hot { fill_round(g, p.hover(), f, radius) }
+            if s.on && s.kind == K_NAV { accent_bar(g, p, f, n, 16.0) } else if s.on {
+                let w = fmin(16.0 * n, f.w - 8.0 * n)
+                fill_round(g, p.accent, rf(f.x + (f.w - w) / 2.0, f.bottom() - 3.0 * n, w, 3.0 * n), 1.5 * n)
+            }
+        }
+        K_CHECK => {
+            let b = rect(s.r.x, s.r.y + (s.r.h - u.u(16)) / 2, u.u(16), u.u(16))
+            fill_round(g, if s.on { p.accent } else if hot { p.hover_on(p.field) } else { p.field }, half(b), 3.0 * n)
+            if s.on { paint_symbol(g, SYM_CHECK, b.f(), p.accent_text) } else { draw_round(g, blend(back, p.text, 0.55), half(b), 3.0 * n, 1.0) }
+        }
+        K_SLIDER => {
+            let y = s.r.y.to_f32() + s.r.h.to_f32() / 2.0
+            let a = s.r.x.to_f32() + 8.0 * n
+            let w = s.r.w.to_f32() - 16.0 * n
+            fill_round(g, blend(back, p.text, 0.45), rf(a, y - 2.0 * n, w, 4.0 * n), 2.0 * n)
+            fill_round(g, p.accent, rf(a, y - 2.0 * n, fmax(4.0 * n, w * s.value), 4.0 * n), 2.0 * n)
+            g.smooth(true)
+            g.disc(p.field, rf(a + w * s.value - 9.0 * n, y - 9.0 * n, 18.0 * n, 18.0 * n))
+            g.disc(p.accent, rf(a + w * s.value - 5.0 * n, y - 5.0 * n, 10.0 * n, 10.0 * n))
+        }
+        K_FILL => g.fill(s.color, s.r)
+        _ => {}
+    }
+    if has_icon(s) && s.kind != K_COMBO {
+        let i = u.icon_size()
+        let x = if s.text.is_empty() { s.r.x + (s.r.w - (if s.arrow { u.u(14) } else { 0 }) - i) / 2 } else { s.r.x + u.u(8) }
+        let area = rect(x, s.r.y + (s.r.h - i) / 2, i, i).f()
+        let c = if s.off { blend(back, p.text, 0.4) } else if s.color != 0 { s.color } else if s.kind == K_PRIMARY { p.accent_text } else { p.text }
+        if s.tool >= 0 { paint_tool(g, s.tool, area, c, s.label) } else { paint_symbol(g, s.icon, area, c) }
+    }
+    if s.corner && s.tool >= 0 {
+        let a = rect(s.r.x + (s.r.w - u.icon_size()) / 2, s.r.y + (s.r.h - u.icon_size()) / 2, u.icon_size(), u.icon_size()).f()
+        let m = fmax(3.0, a.w * 0.2)
+        let path = Path.new()
+        path.polygon([pt(a.right(), a.bottom() - m), pt(a.right(), a.bottom()), pt(a.right() - m, a.bottom())])
+        g.smooth(true)
+        g.fill_path(with_alpha(150, p.text), path)
+        path.free()
+    }
+    if s.arrow {
+        let i = u.u(14)
+        paint_symbol(g, SYM_CHEVRON_DOWN, rect(s.r.right() - i - u.u(3), s.r.y + (s.r.h - i) / 2, i, i).f(), if s.off { p.muted } else { p.text })
+    }
+}
+/// Il testo di un elemento (GDI).
+pub fn Ui.write(u: Ui, s: Spot) needs { Win } {
+    let text = s.text.clone()
+    if s.kind == K_TOGGLE { text = if s.text.is_empty() { "" } else { t(if s.on { "toggle.on" } else { "toggle.off" }) } }
+    if text.is_empty() { return }
+    let p = u.pal
+    let back = if s.back != 0 { s.back } else { p.background }
+    let c = if s.off { blend(back, p.text, 0.4) } else if s.kind == K_LINK { p.accent } else if s.color != 0 && s.kind != K_SWATCH { s.color } else if s.kind == K_PRIMARY { p.accent_text } else if s.kind == K_TOGGLE { p.muted } else { p.text }
+    let r = s.r
+    // 1 centro, 2 destra
+    let align: u32 = 0
+    match s.kind {
+        K_FLAT | K_PRIMARY | K_STANDARD => {
+            if has_icon(s) { r = Rect.ltrb(r.x + u.u(8) + u.icon_size() + u.u(6), r.y, r.right() - u.u(4), r.bottom()) } else { align = 1 }
+            if s.arrow { r.w -= u.u(14) }
+        }
+        K_TOGGLE => {
+            r = Rect.ltrb(r.x, r.y, r.right() - u.u(50), r.bottom())
+            align = 2
+        }
+        K_COMBO => r = Rect.ltrb(r.x + u.u(8), r.y, r.right() - u.u(22), r.bottom())
+        K_SWATCH => r = Rect.ltrb(r.x + u.u(28), r.y, r.right(), r.bottom())
+        K_KEYS => r = Rect.ltrb(r.x + u.u(8), r.y, r.right() - u.u(4), r.bottom())
+        K_NUMBER => r = Rect.ltrb(r.x + u.u(8), r.y, r.right() - u.u(20), r.bottom())
+        K_NAV => r = Rect.ltrb(r.x + u.u(12), r.y, r.right(), r.bottom())
+        K_NAVTOP => align = 1
+        K_CHECK => r = Rect.ltrb(r.x + u.u(24), r.y, r.right(), r.bottom())
+        K_FIELD | K_FILL | K_CARD => return
+        _ => align = if s.center { 1 } else if s.right { 2 } else { 0 }
+    }
+    u.text(text, r, c, if s.kind == K_NAV && s.on { F_BOLD } else { s.font }, align, s.wrap)
+}
+/// Testo GDI dentro un rettangolo; senza `wrap` sta su una riga, al centro in verticale, con i puntini se non ci sta.
+pub fn Ui.text(u: Ui, s: str, r: Rect, color: u32, font: i32, align: u32, wrap: bool) needs { Win } {
+    let dc = u.back.dc
+    let old = Win.select_object(dc, u.fonts[font.to_u64()])
+    let _ = Win.bk_mode(dc, 1)
+    let _ = Win.set_text_color(dc, colorref(color))
+    let w = utf16(s)
+    let box = RECT.of(r)
+    let _ = Win.draw_text(dc, w, w.len().to_i32(), mut box, (if wrap { 0x0810 } else { 0x8824 }) | align)
+    let _ = Win.select_object(dc, old)
+}
+/// Disegna tutti gli elementi: prima le forme, poi i testi.
+pub fn Ui.draw(u: Ui, g: Gfx) needs { Win, Gp } {
+    for s in u.spots { u.shape(g, s) }
+    let _ = Gp.g_flush(g.h, 1)
+    for s in u.spots { u.write(s) }
+}
+
+// ---- mouse e tastiera -----------------------------------------------------------------------
+
+/// L'elemento attivo sotto il punto (l'ultimo aggiunto sta sopra), o 0.
+pub fn Ui.at(u: Ui, p: Point) -> i32 {
+    let hit: i32 = 0
+    for s in u.spots { if s.id != 0 && s.r.has(p) { hit = if s.off { 0 } else { s.id } } }
+    hit
+}
+pub fn Ui.find(u: Ui, id: i32) -> Option<u64> {
+    for i in 0..u.spots.len() { if u.spots[i].id == id { return .Some(i) } }
+    .None
+}
+pub fn Ui.area(u: Ui, id: i32) -> Rect { if u.find(id) is .Some(i) { u.spots[i].r } else { Rect {} } }
+fn Ui.refresh(u: Ui, id: i32) needs { Win } { if id != 0 { redraw_rect(u.h, u.area(id).inflate(4, 4)) } }
+pub fn Ui.set_hot(mut u: Ui, id: i32) needs { Win } {
+    if id == u.hot { return }
+    u.refresh(u.hot)
+    u.hot = id
+    u.refresh(id)
+}
+/// Movimento, pressione e rilascio: restituisce l'elemento appena premuto col clic (0: nessuno).
+pub fn Ui.mouse(mut u: Ui, m: u32, l: i64) -> i32 needs { Win } {
+    let id = if m == 0x2A3 { 0 } else { u.at(mouse_point(l)) }
+    match m {
+        0x200 => {
+            if !u.tracking {
+                u.tracking = true
+                let _ = Win.mouse_track(TrackMouse { hwnd: u.h })
+            }
+            u.set_hot(if u.down != 0 && id != u.down { 0 } else { id })
+        }
+        0x2A3 => {
+            u.tracking = false
+            u.set_hot(0)
+        }
+        0x201 | 0x203 => {
+            u.keyboard = false
+            u.down = id
+            if id != 0 { let _ = Win.set_capture(u.h) }
+            u.refresh(id)
+        }
+        0x202 => {
+            let was = u.down
+            u.down = 0
+            if was != 0 {
+                let _ = Win.release_capture()
+                u.refresh(was)
+                u.set_hot(id)
+                if was == id { return id }
+            }
+        }
+        _ => {}
+    }
+    0
+}
+/// Il prossimo elemento che prende il fuoco con Tab.
+pub fn Ui.next_focus(mut u: Ui, back: bool) needs { Win } {
+    let list: Vec<i32> = []
+    for s in u.spots { if s.id != 0 && !s.off && (s.kind >= K_PRIMARY && s.kind <= K_FIELD || s.kind == K_CHECK || s.kind == K_LINK || s.kind == K_KEYS) { list.push(s.id) } }
+    if list.is_empty() { return }
+    let n = list.len()
+    let at: u64 = if back { 0 } else { n - 1 }
+    for i in 0..n { if list[i] == u.focus { at = i } }
+    u.focus = list[if back { (at + n - 1) % n } else { (at + 1) % n }]
+    u.keyboard = true
+    redraw(u.h)
+}
+
+/// Caselle numeriche: tasti (cifre, Backspace, frecce su e giù) e clic sulle due freccette. Restituiscono il nuovo valore, se cambia.
+pub fn Ui.number_key(mut u: Ui, k: i32, value: i32, lo: i32, hi: i32, inc: i32) -> Option<i32> {
+    let d = if k >= 0x60 && k <= 0x69 { k - 0x60 } else if k >= 0x30 && k <= 0x39 { k - 0x30 } else { -1 }
+    if d >= 0 {
+        if u.typed.len() >= 6 { return .None }
+        u.typed = "${u.typed}$d"
+    } else if k == 8 {
+        if u.typed.is_empty() { u.typed = "$value" }
+        u.typed = u.typed[0..u.typed.len() - 1].clone()
+        if u.typed.is_empty() {
+            u.typed = " "
+            return .None
+        }
+    } else if k == 0x26 || k == 0x28 {
+        u.typed = ""
+        return .Some(iclamp(if k == 0x26 { value + inc } else { value - inc }, lo, hi))
+    } else { return .None }
+    u.typed = u.typed.trim().clone()
+    let n = parse_int(u.typed) ?? lo
+    if n > hi { u.typed = "$hi" }
+    if n < lo { .None } else { .Some(imin(n, hi)) }
+}
+pub fn Ui.number_click(mut u: Ui, id: i32, p: Point, value: i32, lo: i32, hi: i32, inc: i32) -> Option<i32> {
+    u.focus = id
+    u.typed = ""
+    let r = u.area(id)
+    if p.x < r.right() - u.u(20) { return .None }
+    .Some(iclamp(if p.y < r.y + r.h / 2 { value + inc } else { value - inc }, lo, hi))
+}
+pub fn Ui.number_text(u: Ui, id: i32, value: i32) -> str { if u.focus == id && !u.typed.is_empty() { u.typed.clone() } else { "$value" } }
+
+/// Una finestra della classe comune dell'app; l'id della scatola con lo stato ci va subito dopo.
+pub const APP_CLASS: str = "SnapBlood.Window"
+pub fn make_window(title: str, style: u32, ex: u32, r: Rect, owner: u64, state: u64) -> u64 needs { Win } {
+    let h = Win.create_window(ex, wide(APP_CLASS), wide(title), style, r.x, r.y, r.w, r.h, owner, 0, Win.module(0), 0)
+    if h != 0 { let _ = Win.set_window_ptr(h, -21, state.to_i64()) }
+    h
+}
+/// Il rettangolo esterno di una finestra normale che ha dentro `w` × `h` pixel.
+pub fn outer_size(w: i32, h: i32, style: u32, ex: u32, dpi: u32) -> (i32, i32) needs { Win } {
+    let r = RECT { r: w, b: h }
+    let _ = Win.adjust_rect_dpi(mut r, style, 0, ex, dpi)
+    (r.r - r.l, r.b - r.t)
+}
+pub fn centered(w: i32, h: i32, area: Rect) -> Rect { rect(area.x + imax(0, (area.w - w) / 2), area.y + imax(0, (area.h - h) / 2), w, h) }
+
+test "ui hit test, click and drawing" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        let u = Ui.new(0, light_palette())
+        u.spots = [Spot { id: 1, r: rect(0, 0, 50, 30), kind: K_PRIMARY, text: "Salva" }, Spot { id: 2, r: rect(60, 0, 50, 30), kind: K_TOGGLE, on: true }, Spot { id: 3, r: rect(120, 0, 50, 30), kind: K_STANDARD, off: true }]
+        assert u.at(Point { x: 10, y: 10 }) == 1 && u.at(Point { x: 130, y: 10 }) == 0
+        assert u.mouse(0x201, 5) == 0 && u.mouse(0x202, 5) == 1 && u.mouse(0x202, 5) == 0
+        u.set_hot(0)
+        u.back = Dib.new(200, 40)
+        let g = Gfx.dc(u.back.dc)
+        g.clear(u.pal.background)
+        u.draw(g)
+        g.free()
+        let b = u.back.view_bmp()
+        assert b.pixel(25, 4) & 0xFFFFFF == 0x005FB8 && b.pixel(190, 35) & 0xFFFFFF == 0xF3F3F3
+        b.free()
+        assert u.text_w("Impostazioni") > 50 && u.measure("una riga lunga che va a capo", 0, 60).1 > 20
+        u.next_focus(false)
+        assert u.focus == 1
+        assert u.number_key(0x31, 5, 0, 50, 1) == .Some(1) && u.number_key(0x32, 1, 0, 50, 1) == .Some(12) && u.number_key(0x33, 12, 0, 50, 1) == .Some(50)
+        assert u.number_key(0x26, 12, 0, 50, 5) == .Some(17) && u.number_text(1, 17) == "17"
+        u.free()
+    }
+}

@@ -1,0 +1,269 @@
+/// I modelli PP-OCRv5 "mobile" pubblicati da PaddlePaddle su Hugging Face in formato ONNX (Apache 2.0), fissati a una
+/// revisione precisa. Si scaricano solo se l'utente attiva il riconoscimento migliorato; ogni file vale solo se dimensione
+/// e SHA-256 corrispondono a quelli scritti qui, sia appena scaricato sia ogni volta che viene caricato.
+namespace snap
+
+pub struct ModelFile { name: str, url: str, size: u64, sha: str }
+pub struct OcrModel { id: str, onnx: ModelFile, config: ModelFile }
+
+fn remote(name: str, repo: str, rev: str, file: str, size: u64, sha: str) -> ModelFile {
+    ModelFile { name: name.clone(), url: "https://huggingface.co/PaddlePaddle/$repo/resolve/$rev/$file", size, sha: sha.clone() }
+}
+fn ocr_model(id: str, repo: str, rev: str, n: u64, sha: str, n2: u64, sha2: str) -> OcrModel {
+    OcrModel { id: id.clone(), onnx: remote("$id.onnx", repo, rev, "inference.onnx", n, sha), config: remote("$id.yml", repo, rev, "inference.yml", n2, sha2) }
+}
+/// Trova le righe di testo: lo stesso per tutte le lingue.
+pub fn det_file() -> ModelFile {
+    remote("det.onnx", "PP-OCRv5_mobile_det_onnx", "e6f4fa85f00e168c862bc462aebca69eef9b3d3d", "inference.onnx", 4826518, "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d")
+}
+/// Il modello di lettura per una lingua (tag come it-IT). Le lingue senza un modello loro usano quello latino.
+pub fn model_for(tag: str) -> OcrModel needs { Win } {
+    let full = if tag.trim().is_empty() { user_locale() } else { tag.trim().clone() }
+    let cut = imin((full.find("-") ?? full.len()).to_i32(), (full.find("_") ?? full.len()).to_i32()).to_u64()
+    match lower(full[0..cut].clone()) {
+        // Cinese, giapponese e inglese
+        "zh" | "ja" => ocr_model("ch", "PP-OCRv5_mobile_rec_onnx", "ed152b8b495f84de93cda5709d768548a9127622",
+            16534782, "da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092", 148345, "5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e")
+        "ko" => ocr_model("korean", "korean_PP-OCRv5_mobile_rec_onnx", "5c6f574b8e2230adf4287b33e736d71b9fabd28e",
+            13418787, "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08", 96039, "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998")
+        "ru" | "uk" | "be" => ocr_model("eslav", "eslav_PP-OCRv5_mobile_rec_onnx", "9a32171fc5718746875e1a261818884517975013",
+            7887627, "b3018ef2b09a0250b6e0c8e871c927098363e5fd4df890cc68e8358eb0aaf1bd", 4538, "025039bac23eb4a308efcefa4d58eab3af440767815c6ba6938468bf6353ee5a")
+        "bg" | "sr" | "mk" | "kk" | "ky" | "mn" | "tg" => ocr_model("cyrillic", "cyrillic_PP-OCRv5_mobile_rec_onnx", "2cef88145434beb8afa9dd82d77d799eb1ad7b29",
+            8048799, "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5", 6991, "5c76cc91fa98410178a09f498db10050d0ec1634a660053d3005ab7be581f501")
+        "el" => ocr_model("el", "el_PP-OCRv5_mobile_rec_onnx", "8152b89d2ee0e1d4c92decab75fe75e5e3d836b6",
+            7808735, "2acf17fcaea2bc81b878e311e6263b8885f48bb03796f75f9f30ed3242bbaa6d", 3317, "17d85b2fe2d2f24cd4ab07bcbc33e0c126859b956ced36e281dc65e2d0c1f0bf")
+        _ => ocr_model("latin", "latin_PP-OCRv5_mobile_rec_onnx", "89d3a50e2c27e2e7cceeab0e944c25c807d5db4f",
+            8042023, "7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498", 6817, "0bbe984570f597af3638e50bdf2e8276f3ab26a61966096538b3b0d1849f5c84")
+    }
+}
+fn user_locale() -> str needs { Win } {
+    let b: Vec<u16> = Vec.filled(86, 0)
+    let _ = Win.ui_locale(Win.ui_language().to_u32(), mut b, 85, 0)
+    from_utf16(b)
+}
+fn OcrModel.files(m: OcrModel) -> Vec<ModelFile> { [det_file(), m.onnx.clone(), m.config.clone()] }
+
+/// La cartella dei modelli: accanto a settings.json in modalità portable, altrimenti nei dati locali dell'utente.
+pub fn models_folder(c: Config) -> str needs { Win, Disk } { join_path(if c.portable { parent_of(c.path) } else { data_folder() }, "OcrModels") }
+/// Il file c'è e ha la dimensione giusta. L'impronta si controlla quando lo si carica.
+fn present(folder: str, f: ModelFile) -> bool needs { Disk } {
+    let path = join_path(folder, f.name)
+    file_exists(path) && file_size(path) == f.size
+}
+pub fn models_installed(folder: str, m: OcrModel) -> bool needs { Disk } { models_missing(folder, m) == 0 }
+/// I byte ancora da scaricare.
+pub fn models_missing(folder: str, m: OcrModel) -> u64 needs { Disk } {
+    let n = 0u64
+    for f in m.files() { if !present(folder, f) { n += f.size } }
+    n
+}
+fn genuine(d: [u8], f: ModelFile) -> bool needs { Win, Com } { d.len == f.size && sha256_hex(d) == f.sha }
+/// Legge un file dei modelli solo se è esattamente quello atteso.
+pub fn read_model(folder: str, f: ModelFile) -> Option<Vec<u8>> needs { Win, Com, Disk } {
+    if !present(folder, f) { return .None }
+    let d = read_file(join_path(folder, f.name)) ?? return .None
+    if genuine(d, f) { .Some(d) } else { .None }
+}
+/// Scarica i file che mancano. Ogni file si verifica in memoria e solo allora viene scritto: nella cartella non resta mai
+/// un file diverso dall'originale. Restituisce l'errore.
+fn install_models(folder: str, m: OcrModel, hwnd: u64, stop: u64) -> str needs { Win, Com, Disk } {
+    let _ = make_dirs(folder)
+    let p = Progress { hwnd, total: models_missing(folder, m), stop }
+    for f in m.files() {
+        if present(folder, f) { continue }
+        let got = fetch(f.url, "", f.size, p)
+        if got.error == CANCELLED { return CANCELLED }
+        if !got.error.is_empty() { return if got.network { t("ocrPlus.noNetwork") } else { "${f.name}: ${got.error}" } }
+        if !genuine(got.data, f) { return "${f.name} non corrisponde all'originale" }
+        if !replace_file(join_path(folder, f.name), got.data) { return "${f.name}: scrittura non riuscita" }
+        p.done += f.size
+    }
+    ""
+}
+/// Toglie i modelli scaricati, e solo quelli.
+pub fn remove_models(c: Config) needs { Win, Disk } { remove_models_in(models_folder(c)) }
+fn remove_models_in(folder: str) needs { Win, Disk } {
+    if !dir_exists(folder) { return }
+    let left = false
+    for f in list_files(folder) {
+        let e = extension(f.name)
+        if e == ".onnx" || e == ".yml" || e == ".part" {
+            if !delete_file(f.path) { log_warn("Modelli PP-OCRv5 non tolti: ${f.name}") }
+        } else { left = true }
+    }
+    if !left { let _ = Disk.remove_dir(wide(folder)) }
+}
+
+// ---- cosa aspettarsi da questo PC ---------------------------------------------------------------------------------
+
+const SAMPLE_TOKEN: str = "48213"
+fn ram_gb() -> f64 needs { Win } {
+    let m = MemoryStatus {}
+    let _ = Win.memory_status(mut m)
+    m.total.to_f64() / 1073741824.0
+}
+fn cpu_name() -> str needs { Sys } {
+    let s = reg_text_in(HKLM, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString") ?? ""
+    if s.trim().is_empty() { "CPU" } else { s.trim().clone() }
+}
+/// Stima prima di installare. Non promette mai "veloce": quello lo dice solo la prova.
+fn very_slow(threads: i32, avx2: bool, ram: f64) -> bool { !avx2 || threads < 4 || ram < 3.5 }
+fn verdict_key(ms: i32) -> str { if ms <= 500 { "ocrPlus.fast" } else if ms <= 2000 { "ocrPlus.slower" } else { "ocrPlus.verySlow" } }
+fn hardware_text() -> str needs { Win, Sys } { tf("ocrPlus.hardware", [cpu_name(), "${cpu_threads()}", "${iround(ram_gb().to_f32())}"]) }
+fn seconds_text(ms: i32) -> str needs { Win } {
+    let d = (imax(0, ms) + 50) / 100
+    "${d / 10}${","}${d % 10}"
+}
+/// Un'immagine come una schermata: 1280×720, una ventina di righe su due colonne.
+fn sample_image() -> Bmp needs { Gp } {
+    let b = Bmp.new(1280, 720)
+    let g = Gfx.of(b)
+    g.clear(0xFFFFFFFF)
+    g.hint(5)
+    let f = Font.new("Segoe UI", 15.0, false, false)
+    for row in 0..22 {
+        let y = (20 + row * 31).to_f32()
+        let n = if row < 9 { "0${row + 1}" } else { "${row + 1}" }
+        g.text_at("Riga $n Codice cliente $SAMPLE_TOKEN sede di Modena", f, 0xFF000000, 24.0, y)
+        g.text_at("Totale ${1250 + row},00 EUR", f, 0xFF000000, 900.0, y)
+    }
+    f.free()
+    g.free()
+    b
+}
+/// Il lavoro delle impostazioni: scarica quello che manca e prova i due motori sulla stessa immagine.
+pub fn run_models(mut j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    let m = model_for(j.lang)
+    let folder = models_folder(j.cfg)
+    if !models_installed(folder, m) {
+        j.text = install_models(folder, m, j.hwnd, j.stop)
+        if !j.text.is_empty() { return }
+    }
+    let _ = Win.post_message(j.hwnd, WM_STEP, 1000, 0)
+    let s = sample_image()
+    // La prima volta carica i modelli: si misura la seconda
+    let r = paddle_read(j.engine, s, folder, m)
+    if r.error.is_empty() {
+        let from = now_ms()
+        r = paddle_read(j.engine, s, folder, m)
+        j.n = (now_ms() - from).to_i32()
+    }
+    j.text = r.error.clone()
+    if j.text.is_empty() && !lines_text(r.lines).contains(SAMPLE_TOKEN) { j.text = "il testo di prova non è stato letto" }
+    if j.text.is_empty() {
+        let w = windows_ocr(s, j.lang)
+        if w.error.is_empty() {
+            let from = now_ms()
+            let _ = windows_ocr(s, j.lang)
+            j.m = (now_ms() - from).to_i32()
+        }
+        log_info("PP-OCRv5 (${m.id}) provato: ${j.n} ms, Windows ${j.m} ms")
+    } else { log_error("Riconoscimento migliorato non installato: ${j.text}") }
+    s.free()
+    j.ok = j.text.is_empty()
+}
+
+// ---- la scheda nelle impostazioni ------------------------------------------------------------------------------------
+
+fn App.prefs_ocr_say(mut a: App, text: str, bad: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs.is_empty() { return }
+    a.prefs[0].ocr_text = text.clone()
+    a.prefs[0].ocr_bad = bad
+}
+/// Il testo della scheda quando non succede niente.
+pub fn App.prefs_ocr_idle(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs.is_empty() { return }
+    if !onnx_present() {
+        a.prefs[0].s.ocr_enhanced = false
+        a.prefs_ocr_say(t("ocrPlus.noRuntime"), false)
+        return
+    }
+    let m = model_for(a.prefs[0].s.ocr_language)
+    let missing = models_missing(models_folder(a.cfg), m)
+    if a.prefs[0].s.ocr_enhanced && missing == 0 {
+        a.prefs_ocr_say("${t("ocrPlus.active")}\n${hardware_text()}", false)
+        return
+    }
+    let guess = t(if very_slow(cpu_threads(), Win.cpu_feature(40) != 0, ram_gb()) { "ocrPlus.estimateVerySlow" } else { "ocrPlus.estimateSlower" })
+    let download = if missing > 0 { tf("ocrPlus.download", ["${imax(1, iround((missing.to_f64() / 1048576.0).to_f32()))}"]) } else { t("ocrPlus.downloaded") }
+    a.prefs_ocr_say("${t("ocrPlus.about")} $download\n${hardware_text()} $guess", false)
+}
+/// Interruttore o lingua cambiati: se è acceso scarica e prova il modello giusto, altrimenti torna alla descrizione.
+pub fn App.prefs_models(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs.is_empty() || a.prefs[0].ocr_busy { return }
+    if !a.prefs[0].s.ocr_enhanced {
+        a.prefs_ocr_idle()
+        return
+    }
+    let lang = a.prefs[0].s.ocr_language.clone()
+    if a.stop_event == 0 { a.stop_event = Win.create_event(0, 1, 0, 0) }
+    let _ = Win.reset_event(a.stop_event)
+    let missing = !models_installed(models_folder(a.cfg), model_for(lang))
+    a.prefs[0].ocr_busy = start_job(Job { kind: J_MODELS, hwnd: a.main, lang, cfg: a.cfg.clone(), engine: a.engine, stop: a.stop_event })
+    a.prefs_ocr_say(if missing { tf("ocrPlus.downloading", ["0"]) } else { t("ocrPlus.testing") }, false)
+}
+/// Le impostazioni si chiudono: uno scaricamento in corso si interrompe.
+pub fn App.stop_models(a: App) needs { Win } { if a.stop_event != 0 { let _ = Win.set_event(a.stop_event) } }
+pub fn App.models_step(mut a: App, pct: i32) needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs.is_empty() || !a.prefs[0].ocr_busy { return }
+    a.prefs_ocr_say(if pct >= 1000 { t("ocrPlus.testing") } else { tf("ocrPlus.downloading", ["$pct"]) }, false)
+    a.prefs[0].build()
+}
+pub fn App.models_done(mut a: App, move j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    a.keep_engine()
+    if a.prefs.is_empty() || !a.prefs[0].ocr_busy { return }
+    a.prefs[0].ocr_busy = false
+    if j.text == CANCELLED { a.prefs_ocr_idle() } else if !j.ok {
+        a.prefs[0].s.ocr_enhanced = false
+        a.prefs_ocr_say(tf("ocrPlus.failed", [j.text]), true)
+    } else {
+        let times = if j.m > 0 { tf("ocrPlus.times", [seconds_text(j.n), seconds_text(j.m)]) } else { tf("ocrPlus.time", [seconds_text(j.n)]) }
+        a.prefs_ocr_say("${t(verdict_key(j.n))} $times\n${hardware_text()}", false)
+    }
+    a.prefs[0].build()
+}
+
+test "ocr models" {
+    provide { std.Unsafe, Win, Gp, Com, Disk, Sys } {
+        for p in [("it-IT", "latin"), ("en-US", "latin"), ("zh-Hans-CN", "ch"), ("ja", "ch"), ("ko-KR", "korean"), ("uk-UA", "eslav"), ("sr-Cyrl-RS", "cyrillic"), ("el-GR", "el"), ("de", "latin")] {
+            let m = model_for(p.0)
+            assert m.id == p.1
+            for f in m.files() { assert f.url.starts_with("https://huggingface.co/PaddlePaddle/") && f.sha.len() == 64 && f.size > 1000 }
+        }
+        assert very_slow(8, false, 16.0) && very_slow(2, true, 16.0) && very_slow(8, true, 2.0) && !very_slow(8, true, 16.0)
+        assert verdict_key(400) == "ocrPlus.fast" && verdict_key(1200) == "ocrPlus.slower" && verdict_key(5000) == "ocrPlus.verySlow"
+        // Un file vale solo se è quello atteso; togliendo i modelli gli altri file restano
+        let dir = join_path(temp_folder(), "snapblood-models-test")
+        let _ = make_dirs(dir)
+        let f = ModelFile { name: "x.onnx", url: "", size: 3, sha: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+        assert read_model(dir, f).is_none()
+        let _ = write_file(join_path(dir, "x.onnx"), std.bytes.of_str("abd"))
+        assert read_model(dir, f).is_none()
+        let _ = write_file(join_path(dir, "x.onnx"), std.bytes.of_str("abc"))
+        assert read_model(dir, f).is_some()
+        let _ = write_file(join_path(dir, "note.txt"), std.bytes.of_str("abc"))
+        remove_models_in(dir)
+        assert !file_exists(join_path(dir, "x.onnx")) && file_exists(join_path(dir, "note.txt"))
+        let _ = delete_file(join_path(dir, "note.txt"))
+        let _ = Disk.remove_dir(wide(dir))
+    }
+}
+/// Gira solo se SNAPBLOOD_MODELS indica una cartella coi modelli già scaricati.
+test "enhanced engine reads the sample" {
+    provide { std.Unsafe, Win, Gp, Com, Disk, Sys } {
+        let folder = expand_env("%SNAPBLOOD_MODELS%")
+        let m = model_for("it")
+        if models_installed(folder, m) {
+            let _ = gdiplus_start()
+            let id = std.hot.box_new_shared<Engine>(Engine {})
+            let s = sample_image()
+            let r = paddle_read(id, s, folder, m)
+            assert r.error == ""
+            assert lines_text(r.lines).contains(SAMPLE_TOKEN)
+            assert r.lines.len() == 22
+            let w = windows_ocr(s, "it-IT")
+            assert w.error == "" && lines_text(w.lines).contains(SAMPLE_TOKEN)
+            unload_engine(id)
+        }
+    }
+}

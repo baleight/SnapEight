@@ -1,0 +1,186 @@
+/// Operazioni che producono una nuova bitmap: ritaglio, ridimensionamento, rotazione, bordo, mosaico, sfocatura.
+namespace snap
+
+/// Copia pixel per pixel una parte dell'immagine, senza interpolazione.
+fn exact(g: Gfx) needs { Gp } {
+    g.replace(true)
+    g.pixel(PIXEL_HALF)
+    g.interp(INTERP_NEAREST)
+}
+
+pub fn crop_image(src: Bmp, area0: Rect) -> Bmp needs { Gp } {
+    let area = area0.cross(src.full())
+    let out = Bmp.new(imax(1, area.w), imax(1, area.h))
+    let g = Gfx.of(out)
+    exact(g)
+    g.part_i(src, rect(0, 0, area.w, area.h), area)
+    g.free()
+    out
+}
+
+/// Ritaglio inverso: toglie la striscia [start, start + length) e accosta le due parti rimaste.
+pub fn cut_image(src: Bmp, start: i32, length: i32, vertical: bool) -> Option<Bmp> needs { Gp } {
+    let w = src.w()
+    let h = src.ht()
+    let size = if vertical { w } else { h }
+    if length < 1 || start < 0 || start + length > size || length >= size { return .None }
+    let out = if vertical { Bmp.new(w - length, h) } else { Bmp.new(w, h - length) }
+    let g = Gfx.of(out)
+    exact(g)
+    let end = start + length
+    if vertical {
+        if start > 0 { g.part_i(src, rect(0, 0, start, h), rect(0, 0, start, h)) }
+        if end < size { g.part_i(src, rect(start, 0, size - end, h), rect(end, 0, size - end, h)) }
+    } else {
+        if start > 0 { g.part_i(src, rect(0, 0, w, start), rect(0, 0, w, start)) }
+        if end < size { g.part_i(src, rect(0, start, w, size - end), rect(0, end, w, size - end)) }
+    }
+    g.free()
+    .Some(out)
+}
+
+/// Vero se l'area sta tutta dentro la striscia tolta dal ritaglio inverso.
+pub fn inside_cut(a: RectF, start: i32, length: i32, vertical: bool) -> bool {
+    let s = start.to_f32()
+    let e = (start + length).to_f32()
+    if vertical { a.x >= s && a.right() <= e } else { a.y >= s && a.bottom() <= e }
+}
+
+fn scaled(src: Bmp, area: Rect, w: i32, h: i32, interp: i32) -> Bmp needs { Gp } {
+    let out = Bmp.new(w, h)
+    let g = Gfx.of(out)
+    g.replace(true)
+    g.interp(interp)
+    g.pixel(PIXEL_HIGH)
+    let attr = 0u64
+    let _ = Gp.attr(mut attr)
+    let _ = Gp.attr_wrap(attr, 3, 0, 0)
+    g.part(src, rect(0, 0, w, h).f(), area.f(), attr)
+    let _ = Gp.attr_delete(attr)
+    g.free()
+    out
+}
+pub fn resize_image(src: Bmp, w: i32, h: i32) -> Bmp needs { Gp } { scaled(src, src.full(), imax(1, w), imax(1, h), INTERP_BICUBIC) }
+
+/// Rotazione di 90° in senso orario o antiorario.
+pub fn rotate_image(src: Bmp, clockwise: bool) -> Bmp needs { Gp } {
+    let out = src.dup()
+    let _ = Gp.image_flip(out.h, if clockwise { 1 } else { 3 })
+    out
+}
+
+/// Tela più grande e trasparente, con l'immagine di partenza disegnata in `at`.
+pub fn expand_canvas(src: Bmp, w: i32, h: i32, at: Point) -> Bmp needs { Gp } {
+    let out = Bmp.new(imax(1, w), imax(1, h))
+    let g = Gfx.of(out)
+    exact(g)
+    g.part_i(src, rect(at.x, at.y, src.w(), src.ht()), src.full())
+    g.free()
+    out
+}
+
+/// Il rettangolo intero che contiene la tela e tutte le aree date.
+pub fn canvas_to_fit(canvas: Rect, areas: [RectF]) -> Rect {
+    let u = canvas
+    for a in areas {
+        // Una linea orizzontale ha altezza zero ma conta: si salta solo il "nessuna area"
+        if (a == RectF {}) || a.w < 0.0 || a.h < 0.0 { continue }
+        u = u.join(Rect.ltrb(ifloor(a.x), ifloor(a.y), iceil(a.right()), iceil(a.bottom())))
+    }
+    u
+}
+
+pub fn add_border(src: Bmp, thickness: i32, color: u32) -> Bmp needs { Gp } {
+    let out = Bmp.new(src.w() + thickness * 2, src.ht() + thickness * 2)
+    let g = Gfx.of(out)
+    g.clear(color)
+    exact(g)
+    g.part_i(src, rect(thickness, thickness, src.w(), src.ht()), src.full())
+    g.free()
+    out
+}
+
+/// Mosaico: l'area viene rimpicciolita (media dei colori) e ingrandita di nuovo a blocchi.
+pub fn pixelate(src: Bmp, area: Rect, block: i32) -> Bmp needs { Gp } {
+    let w = imax(1, (area.w + block - 1) / block)
+    let h = imax(1, (area.h + block - 1) / block)
+    let small = scaled(src, area, w, h, INTERP_BILINEAR)
+    let out = Bmp.new(area.w, area.h)
+    let g = Gfx.of(out)
+    exact(g)
+    g.part_i(small, rect(0, 0, w * block, h * block), rect(0, 0, w, h))
+    g.free()
+    small.free()
+    out
+}
+
+/// Sfocatura: rimpicciolisce e ingrandisce due volte con interpolazione morbida. Veloce e non reversibile.
+pub fn blur_image(src: Bmp, area: Rect, radius: i32) -> Bmp needs { Gp } {
+    let factor = imax(2, radius)
+    let w = imax(1, area.w / factor)
+    let h = imax(1, area.h / factor)
+    let small = scaled(src, area, w, h, INTERP_BICUBIC)
+    let medium = scaled(small, rect(0, 0, w, h), imax(1, area.w / 2), imax(1, area.h / 2), INTERP_BILINEAR)
+    let out = scaled(medium, medium.full(), area.w, area.h, INTERP_BILINEAR)
+    small.free()
+    medium.free()
+    out
+}
+
+/// Come si spostano i punti degli oggetti quando cambia l'immagine.
+@derive(Copy) pub enum Xf {
+    Shift { dx: f32, dy: f32 },
+    Scale { sx: f32, sy: f32 },
+    Turn { w: f32, h: f32, clockwise: bool },
+    Cut { start: f32, length: f32, vertical: bool },
+}
+pub fn Xf.at(x: Xf, p: PointF) -> PointF {
+    match x {
+        .Shift { dx, dy } => pt(p.x + dx, p.y + dy),
+        .Scale { sx, sy } => pt(p.x * sx, p.y * sy),
+        .Turn { w, h, clockwise } => if clockwise { pt(h - p.y, p.x) } else { pt(p.y, w - p.x) },
+        // Ritaglio inverso: prima della striscia resta, dentro va sulla giunzione, dopo arretra
+        .Cut { start, length, vertical } => {
+            let v = if vertical { p.x } else { p.y }
+            let moved = if v <= start { v } else if v < start + length { start } else { v - length }
+            if vertical { pt(moved, p.y) } else { pt(p.x, moved) }
+        }
+    }
+}
+
+/// Un'immagine di prova con ogni pixel diverso.
+pub fn gradient(w: i32, h: i32) -> Bmp needs { Gp, Win } {
+    let px: Vec<u32> = Vec.with_capacity<u32>((w * h).to_u64())
+    for y in 0..h { for x in 0..w { px.push(rgb((x * 7 % 256).to_u32(), (y * 5 % 256).to_u32(), ((x + y) * 3 % 256).to_u32())) } }
+    Bmp.from_pixels(w, h, px)
+}
+
+test "crop cut rotate and border keep exact pixels" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        let src = gradient(40, 30)
+        let c = crop_image(src, rect(5, 6, 10, 8))
+        assert c.w() == 10 && c.ht() == 8 && c.pixel(0, 0) == src.pixel(5, 6) && c.pixel(9, 7) == src.pixel(14, 13)
+        let .Some(k) = cut_image(src, 10, 5, false) else { assert false
+            return }
+        assert k.ht() == 25 && k.pixel(3, 9) == src.pixel(3, 9) && k.pixel(3, 10) == src.pixel(3, 15)
+        let .Some(v) = cut_image(src, 0, 7, true) else { assert false
+            return }
+        assert v.w() == 33 && v.pixel(0, 4) == src.pixel(7, 4)
+        assert cut_image(src, 0, 30, false).is_none()
+        let r = rotate_image(src, true)
+        assert r.w() == 30 && r.pixel(29, 0) == src.pixel(0, 0)
+        let b = add_border(src, 3, rgb(1, 2, 3))
+        assert b.pixel(0, 0) == rgb(1, 2, 3) && b.pixel(3, 3) == src.pixel(0, 0)
+        let e = expand_canvas(src, 50, 40, Point { x: 10, y: 10 })
+        assert alpha_of(e.pixel(0, 0)) == 0 && e.pixel(10, 10) == src.pixel(0, 0)
+        let p = pixelate(src, rect(0, 0, 20, 20), 5)
+        assert p.pixel(0, 0) == p.pixel(4, 4)
+    }
+}
+test "points follow the image" {
+    assert Xf.Cut { start: 10.0, length: 5.0, vertical: false }.at(pt(1.0, 12.0)) == pt(1.0, 10.0)
+    assert Xf.Cut { start: 10.0, length: 5.0, vertical: false }.at(pt(1.0, 20.0)) == pt(1.0, 15.0)
+    assert Xf.Turn { w: 40.0, h: 30.0, clockwise: true }.at(pt(0.0, 0.0)) == pt(30.0, 0.0)
+    assert canvas_to_fit(rect(0, 0, 10, 10), [rf(-2.5, 1.0, 5.0, 20.0), RectF {}]) == rect(-3, 0, 13, 21)
+}

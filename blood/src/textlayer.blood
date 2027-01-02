@@ -1,0 +1,96 @@
+/// Le parole riconosciute dall'OCR sopra l'immagine: si evidenziano tutte e se ne seleziona un intervallo per copiarlo.
+namespace snap
+
+/// Una parola col suo riquadro in pixel dell'immagine; `gap`: prima c'è uno spazio largo (un'altra colonna).
+pub struct Word { text: str, r: RectF, gap: bool = false }
+pub struct TextLayer { words: Vec<Word> = [], line_of: Vec<i32> = [], from: i32 = -1, to: i32 = -1 }
+
+pub fn TextLayer.of(lines: [Vec<Word>]) -> TextLayer {
+    let l = TextLayer {}
+    for i in 0..lines.len {
+        for w in lines[i] {
+            l.words.push(w.clone())
+            l.line_of.push(i.to_i32())
+        }
+    }
+    l
+}
+pub fn TextLayer.count(l: TextLayer) -> i32 { l.words.len().to_i32() }
+pub fn TextLayer.has_selection(l: TextLayer) -> bool { l.from >= 0 }
+pub fn TextLayer.is_selected(l: TextLayer, i: i32) -> bool { l.from >= 0 && i >= l.from && i <= l.to }
+/// La parola sotto il punto, o -1.
+pub fn TextLayer.hit(l: TextLayer, p: PointF) -> i32 {
+    for i in 0..l.words.len() { if l.words[i].r.inflate(2.0, 2.0).has(p) { return i.to_i32() } }
+    -1
+}
+/// La parola più vicina: il trascinamento funziona anche sugli spazi tra le parole.
+pub fn TextLayer.nearest(l: TextLayer, p: PointF) -> i32 {
+    let best: i32 = -1
+    let d0 = std.f32.MAX
+    for i in 0..l.words.len() {
+        let b = l.words[i].r
+        let dx = fmax(fmax(b.x - p.x, p.x - b.right()), 0.0)
+        let dy = fmax(fmax(b.y - p.y, p.y - b.bottom()), 0.0)
+        let d = dx * dx + dy * dy
+        if d < d0 {
+            d0 = d
+            best = i.to_i32()
+        }
+    }
+    best
+}
+pub fn TextLayer.select(mut l: TextLayer, a: i32, b: i32) {
+    let n = l.count()
+    if a < 0 || b < 0 || a >= n || b >= n { return }
+    l.from = imin(a, b)
+    l.to = imax(a, b)
+}
+pub fn TextLayer.select_line(mut l: TextLayer, i: i32) {
+    if i < 0 || i >= l.count() { return }
+    let line = l.line_of[i.to_u64()]
+    let a = i
+    let b = i
+    while a > 0 && l.line_of[(a - 1).to_u64()] == line { a -= 1 }
+    while b < l.count() - 1 && l.line_of[(b + 1).to_u64()] == line { b += 1 }
+    l.select(a, b)
+}
+pub fn TextLayer.select_all(mut l: TextLayer) { if l.count() > 0 { l.select(0, l.count() - 1) } }
+pub fn TextLayer.clear(mut l: TextLayer) {
+    l.from = -1
+    l.to = -1
+}
+/// Quello che copia Ctrl+C: la selezione, o tutto. Parole separate da spazio, colonne da tabulazione, righe da a capo.
+pub fn TextLayer.copy_text(l: TextLayer) -> str {
+    let a = if l.from >= 0 { l.from } else { 0 }
+    let b = if l.from >= 0 { l.to } else { l.count() - 1 }
+    let out = ""
+    for i in a..b + 1 {
+        let k = i.to_u64()
+        if i > a { out.push(if l.line_of[k] != l.line_of[k - 1] { "\r\n" } else if l.words[k].gap { "\t" } else { " " }) }
+        out.push(l.words[k].text)
+    }
+    out
+}
+pub fn TextLayer.draw(l: TextLayer, g: Gfx, zoom: f32) needs { Gp } {
+    let idle = Pen.new(argb(170, 200, 150, 0), 1.0)
+    let picked = Pen.new(rgb(0, 120, 215), 1.0)
+    for i in 0..l.words.len() {
+        let r = l.words[i].r.scale(zoom).round()
+        let on = l.is_selected(i.to_i32())
+        g.fill(if on { argb(110, 0, 120, 215) } else { argb(70, 255, 213, 0) }, r)
+        g.box(if on { picked } else { idle }, rect(r.x, r.y, imax(1, r.w - 1), imax(1, r.h - 1)).f())
+    }
+    idle.free()
+    picked.free()
+}
+
+fn w(t: str, x: f32, y: f32, gap: bool) -> Word { Word { text: t.clone(), r: rf(x, y, 20.0, 10.0), gap } }
+test "recognized text selection" {
+    let l = TextLayer.of([[w("uno", 0.0, 0.0, false), w("due", 30.0, 0.0, false), w("tre", 100.0, 0.0, true)], [w("quattro", 0.0, 20.0, false)]])
+    assert l.copy_text() == "uno due\ttre\r\nquattro"
+    assert l.hit(pt(31.0, 5.0)) == 1 && l.hit(pt(60.0, 5.0)) == -1 && l.nearest(pt(95.0, 5.0)) == 2
+    l.select_line(1)
+    assert l.copy_text() == "uno due\ttre"
+    l.select(3, 2)
+    assert l.copy_text() == "tre\r\nquattro"
+}

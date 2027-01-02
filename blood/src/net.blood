@@ -1,0 +1,148 @@
+/// Rete e impronte: scaricamenti HTTPS con WinHTTP, SHA-256 e firme ECDSA con bcrypt. Le DLL si caricano solo quando servono.
+namespace snap
+
+pub struct Fetched { data: Vec<u8> = [], status: u32 = 0, error: str = "", network: bool = false }
+/// Avanzamento di uno scaricamento: a chi dirlo (0 nessuno), quanto è già fatto e il totale di tutti i file.
+@derive(Copy) pub struct Progress { hwnd: u64 = 0, done: u64 = 0, total: u64 = 1, stop: u64 = 0 }
+pub const CANCELLED: str = "annullato"
+
+fn http(name: std.ffi.CStr) -> u64 needs { Win } { system_proc("winhttp.dll", name) }
+/// Scarica al massimo `limit` byte da un indirizzo HTTPS. I reindirizzamenti verso HTTP li rifiuta WinHTTP.
+pub fn fetch(url: str, headers: str, limit: u64, p: Progress) -> Fetched needs { Win, Com } {
+    let close = http(c"WinHttpCloseHandle")
+    let open = http(c"WinHttpOpen")
+    let bad = Fetched { error: "rete non disponibile", network: true }
+    if open == 0 || close == 0 || !url.starts_with("https://") { return bad }
+    let rest = url[8..url.len()].clone()
+    let cut = rest.find("/") ?? rest.len()
+    let host = rest[0..cut].clone()
+    let path = rest[cut..rest.len()].clone()
+    let s = Com.http_open(open, wide("SnapBlood"), 4, 0, 0, 0)
+    if s == 0 { return bad }
+    let _ = Com.http_times(http(c"WinHttpSetTimeouts"), s, 15000, 15000, 30000, 30000)
+    let c = Com.http_connect(http(c"WinHttpConnect"), s, wide(host), 443, 0)
+    let r = if c == 0 { 0u64 } else { Com.http_request(http(c"WinHttpOpenRequest"), c, wide("GET"), wide(path), 0, 0, 0, 0x800000) }
+    let out = if r == 0 { bad } else { fetch_body(r, headers, limit, p) }
+    if r != 0 { let _ = Com.http_close(close, r) }
+    if c != 0 { let _ = Com.http_close(close, c) }
+    let _ = Com.http_close(close, s)
+    out
+}
+fn fetch_body(r: u64, headers: str, limit: u64, p: Progress) -> Fetched needs { Win, Com } {
+    let out = Fetched {}
+    let h = wide(headers)
+    if Com.http_send(http(c"WinHttpSendRequest"), r, h, (h.len() - 1).to_u32(), 0, 0, 0, 0) == 0 || Com.http_receive(http(c"WinHttpReceiveResponse"), r, 0) == 0 {
+        out.error = "connessione non riuscita (${Win.last_error()})"
+        out.network = true
+        return out
+    }
+    let number = http(c"WinHttpQueryHeaders")
+    let n: u32 = 4
+    let _ = Com.http_number(number, r, 0x20000013, 0, mut out.status, mut n, 0)
+    if out.status != 200 {
+        out.error = "risposta ${out.status}"
+        out.network = true
+        return out
+    }
+    let length: u32 = 0
+    n = 4
+    if Com.http_number(number, r, 0x20000005, 0, mut length, mut n, 0) != 0 && length.to_u64() > limit {
+        out.error = "file troppo grande"
+        return out
+    }
+    let read = http(c"WinHttpReadData")
+    let chunk: Vec<u8> = Vec.filled(65536, 0)
+    let shown = -1
+    while true {
+        if p.stop != 0 && Win.wait(p.stop, 0) == 0 {
+            out.error = CANCELLED
+            return out
+        }
+        let got: u32 = 0
+        if Com.http_read(read, r, mut chunk, 65536, mut got) == 0 {
+            out.error = "scaricamento interrotto"
+            out.network = true
+            return out
+        }
+        if got == 0 { break }
+        if out.data.len() + got.to_u64() > limit {
+            out.error = "file troppo grande"
+            return out
+        }
+        out.data.push_bytes(chunk.view_of()[0..got.to_u64()])
+        let pct = ((p.done + out.data.len()) * 100 / (if p.total == 0 { 1 } else { p.total })).to_i32()
+        if p.hwnd != 0 && pct != shown {
+            shown = pct
+            let _ = Win.post_message(p.hwnd, WM_STEP, pct.to_u64(), 0)
+        }
+    }
+    out
+}
+
+// ---- impronte e firme ------------------------------------------------------------------------------------
+
+fn sha256(data: [u8]) -> Vec<u8> needs { Win, Com } {
+    let out: Vec<u8> = Vec.filled(32, 0)
+    let f = system_proc("bcrypt.dll", c"BCryptHash")
+    // 0x41: l'algoritmo SHA-256 già pronto di Windows
+    if f == 0 || Com.bc_hash(f, 0x41, 0, 0, data, data.len.to_u32(), mut out, 32) != 0 { return [] }
+    out
+}
+pub fn hex_text(b: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for x in b {
+        let hi = (x >> 4).to_u64()
+        let lo = (x & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+pub fn sha256_hex(data: [u8]) -> str needs { Win, Com } { hex_text(sha256(data)) }
+pub fn from_base64(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i).to_u32()
+        let v = if b >= 65 && b <= 90 { b - 65 } else if b >= 97 && b <= 122 { b - 71 } else if b >= 48 && b <= 57 { b + 4 } else if b == 43 { 62 } else if b == 47 { 63 } else { 64 }
+        if v == 64 { continue }
+        acc = ((acc << 6) | v) & 0xFFFFFF
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 255).to_u8())
+        }
+    }
+    out
+}
+/// Vero se `signature` (r e s, 64 byte) è la firma ECDSA P-256 dei dati; `key` è la chiave pubblica in base64 (SubjectPublicKeyInfo).
+pub fn verify_signature(data: [u8], signature: [u8], key: str) -> bool needs { Win, Com } {
+    let spki = from_base64(key)
+    if signature.len != 64 || spki.len() != 91 { return false }
+    let hash = sha256(data)
+    if hash.len() != 32 { return false }
+    let d = "bcrypt.dll"
+    let alg = 0u64
+    if Com.bc_open(system_proc(d, c"BCryptOpenAlgorithmProvider"), mut alg, wide("ECDSA_P256"), 0, 0) != 0 { return false }
+    let blob: Vec<u8> = []
+    push_le32(mut blob, 0x31534345)
+    push_le32(mut blob, 32)
+    blob.push_bytes(spki.view_of()[27..91])
+    let k = 0u64
+    let ok = Com.bc_import(system_proc(d, c"BCryptImportKeyPair"), alg, 0, wide("ECCPUBLICBLOB"), mut k, blob, blob.len().to_u32(), 0) == 0
+    if ok {
+        ok = Com.bc_verify(system_proc(d, c"BCryptVerifySignature"), k, 0, hash, 32, signature, 64, 0) == 0
+        let _ = Com.bc_free(system_proc(d, c"BCryptDestroyKey"), k)
+    }
+    let _ = Com.bc_close(system_proc(d, c"BCryptCloseAlgorithmProvider"), alg, 0)
+    ok
+}
+test "hashes" {
+    provide { std.Unsafe, Win, Com } {
+        assert sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert from_base64("QUJD") == [65u8, 66, 67]
+        assert from_base64(UPDATE_KEY).len() == 91
+    }
+}

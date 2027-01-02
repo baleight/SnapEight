@@ -1,0 +1,1247 @@
+/// La finestra dell'editor: barra dei comandi, barra delle proprietà, colonna degli strumenti, superficie (finestra figlia con le
+/// barre di scorrimento) e barra di stato.
+namespace snap
+
+pub fn zoom_levels() -> Vec<i32> { [25, 50, 66, 75, 100, 200, 300, 400, 600] }
+/// Strumenti della colonna, col tasto di ognuno.
+fn tool_keys() -> Vec<(i32, i32)> {
+    [
+        (T_SELECT, 0x1B), (T_RECT, 82), (T_ELLIPSE, 69), (T_LINE, 76), (T_ARROW, 65), (T_POLYLINE, 80), (T_FREEHAND, 70), (T_TEXT, 84), (T_BUBBLE, 83),
+        (T_STEP, 73), (T_HIGHLIGHT, 72), (T_OBFUSCATE, 79), (T_MAGNIFIER, 71), (T_BRACE, 66), (T_STAMP, 77),
+    ]
+}
+
+pub struct Editor {
+    id: i64 = 0, h: u64 = 0, view: u64 = 0, ui: Ui = Ui {}, sf: Surface, back: Dib = Dib {}, title: str = "", path: str = "", scroll: Point = Point {},
+    saving: bool = false, version: i32 = 0,
+    /// Chiusura in corso: 1 salva e chiudi, 2 anche copia.
+    closing: i32 = 0, discard: bool = false, saved_path: str = "", message: str = "",
+    edit: u64 = 0, edit_for: u64 = 0, edit_font: u64 = 0, edit_brush: u64 = 0, edit_ink: u32 = 0, edit_back: u32 = 0,
+    ocr: bool = false, fonts: Vec<str> = [], last: Point = Point {},
+}
+
+// Elementi della finestra
+const E_UNDO: i32 = 1
+const E_REDO: i32 = 2
+const E_CROP: i32 = 3
+const E_CUT: i32 = 4
+const E_APPLY: i32 = 5
+const E_CANCEL: i32 = 6
+const E_RESIZE: i32 = 7
+const E_LEFT: i32 = 8
+const E_RIGHT: i32 = 9
+const E_BORDER: i32 = 10
+const E_INSERT: i32 = 11
+const E_OCR: i32 = 12
+const E_COPY: i32 = 13
+const E_SAVEEXIT: i32 = 14
+const E_SAVEAS: i32 = 15
+const E_COPYEXIT: i32 = 16
+const E_TOOL: i32 = 100
+const P_LINECOLOR: i32 = 200
+const P_FILLCOLOR: i32 = 201
+const P_NOFILL: i32 = 202
+const P_THICK: i32 = 203
+const P_SHADOWS: i32 = 204
+const P_FONTNAME: i32 = 205
+const P_FONTSIZE: i32 = 206
+const P_BOLD: i32 = 207
+const P_ITALIC: i32 = 208
+const P_ALIGN: i32 = 209
+const P_EFFECTS: i32 = 210
+const P_ACCENT: i32 = 211
+const P_CORNERS: i32 = 212
+const P_HEADS: i32 = 213
+const P_SHAPE: i32 = 214
+const P_BUBBLES: i32 = 215
+const P_STEPSHAPE: i32 = 216
+const P_STEPFORMAT: i32 = 217
+const P_MAGNIFIER: i32 = 218
+const P_MODE: i32 = 219
+const P_AMOUNT: i32 = 220
+const P_STEPSTART: i32 = 221
+const P_PRESETS: i32 = 222
+const E_MESSAGE: i32 = 230
+const E_ZOOM: i32 = 231
+
+// Risposte di menu e finestre
+pub const R_ED_MENU: i32 = 20
+/// Linea, riempimento, accento.
+pub const R_ED_COLOR: i32 = 30
+pub const R_ED_INSERT: i32 = 22
+pub const R_ED_SAVED: i32 = 23
+pub const R_ED_UNSAVED: i32 = 24
+pub const R_ED_ZOOM: i32 = 25
+pub const R_ED_NOFILL: i32 = 26
+pub const R_ED_STAMPS: i32 = 27
+/// Le tendine delle proprietà: R_ED_PROP + id dell'elemento.
+pub const R_ED_PROP: i32 = 1000
+
+const TOP_H: i32 = 48
+const PROPS_H: i32 = 44
+const STATUS_H: i32 = 28
+const TOOL_W: i32 = 48
+const ED_STYLE: u32 = 0x02CF0000
+
+pub fn App.editor(a: App, id: i64) -> Option<u64> {
+    for i in 0..a.editors.len() { if a.editors[i].id == id { return .Some(i) } }
+    .None
+}
+fn App.editor_of(a: App, h: u64) -> Option<u64> {
+    for i in 0..a.editors.len() { if a.editors[i].h == h || a.editors[i].view == h { return .Some(i) } }
+    .None
+}
+
+/// Apre l'immagine nell'editor, che ne diventa proprietario (anche degli oggetti, se ci sono).
+pub fn App.open_editor(mut a: App, img: Bmp, title: str, path: str, items: [Item], step: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let e = a.make_editor(img, title, path, items, step)
+    let h = e.h
+    a.editors.push(move e)
+    let i = a.editors.len() - 1
+    a.ed_refresh(i)
+    let _ = Win.show_window(h, 5)
+    a.ed_layout_view(i)
+    let _ = Win.set_foreground(h)
+    let _ = Win.set_focus(h)
+}
+fn App.make_editor(mut a: App, img: Bmp, title: str, path: str, items: [Item], step: i32) -> Editor needs { Win, Gp, Com, Disk, Sys } {
+    let sf = Surface.new(img)
+    if items.len > 0 { sf.load_items(items, step) }
+    for t in 0..TOOL_COUNT { sf.styles[t.to_u64()] = a.cfg.tool_style(t) }
+    sf.stamp_scale = a.cfg.s.stamp_scale.to_f32() / 100.0
+    if !a.cfg.s.recent_stamps.is_empty() && stamp_valid(a.cfg.s.recent_stamps[0]) { sf.stamp = a.cfg.s.recent_stamps[0].clone() }
+    let area = work_area_at(cursor_position())
+    let h = make_window("SnapBlood", ED_STYLE, 0x10, rect(area.x, area.y, 900, 640), 0, a.id)
+    let e = Editor { id: a.new_id(), h, sf: move sf, ui: Ui.new(h, a.pal), title: if title.trim().is_empty() { t("editor.untitled") } else { title.clone() }, path: path.clone() }
+    e.view = Win.create_window(0, wide(APP_CLASS), wide(""), 0x52300000, 0, 0, 100, 100, h, 0, Win.module(0), 0)
+    let _ = Win.set_window_ptr(e.view, -21, a.id.to_i64())
+    if a.pal.dark { let _ = Win.window_theme(e.view, wide("DarkMode_Explorer"), 0) }
+    Win.accept_files(h, 1)
+    style_window(h, a.pal, false)
+    let _ = Win.send_message(h, 0x80, 1, a.icon.to_i64())
+    let _ = Win.send_message(h, 0x80, 0, a.small_icon.to_i64())
+    // La finestra segue l'immagine, tra la misura minima e nove decimi dello schermo
+    let (ow, oh) = outer_size(0, 0, ED_STYLE, 0, e.ui.dpi.to_u32())
+    let u = e.ui.unit()
+    let cw = ow + (TOOL_W.to_f32() * u).to_i32() + 24
+    let ch = oh + ((TOP_H + PROPS_H + STATUS_H).to_f32() * u).to_i32() + 24
+    let least = min_size(e.ui.dpi, area)
+    let w = iclamp(img.w() + cw, least.x, imax(least.x, area.w * 9 / 10))
+    let ht = iclamp(img.ht() + ch, least.y, imax(least.y, area.h * 9 / 10))
+    if !a.cfg.s.editor_fit_window_to_image {
+        w = imax(w, area.w * 7 / 10)
+        ht = imax(ht, area.h * 7 / 10)
+    }
+    let _ = Win.set_window_pos(h, 0, area.x + (area.w - w) / 2, area.y + (area.h - ht) / 2, w, ht, 0x14)
+    e
+}
+
+/// La finestra più piccola in cui stanno barre e strumenti, se lo schermo la contiene.
+fn min_size(dpi: i32, area: Rect) -> Point { Point { x: imin(area.w * 9 / 10, 880 * dpi / 96), y: imin(area.h * 9 / 10, imax(600, 712 * dpi / 96)) } }
+
+// ---- elementi -----------------------------------------------------------------------------------
+
+fn base_name(s: str) -> str {
+    let i = s.find(" (") ?? s.len()
+    s[0..i].clone()
+}
+fn tool_label(tool: i32) -> str needs { Win } {
+    base_name(t(match tool { T_CROP => "editor.crop", T_CUTOUT => "editor.cutOut", T_IMAGE => "editor.insertImage", _ => "tool.${tool_name(tool)}" }))
+}
+fn with_key(key: str, k: str) -> str needs { Win } { if k.is_empty() { t(key) } else { "${t(key)} ($k)" } }
+
+struct Row { x: i32, y: i32, h: i32, back: u32, out: Vec<Spot> = [] }
+fn Row.put(mut r: Row, move s: Spot, w: i32, gap: i32) {
+    s.r = rect(r.x, r.y, w, r.h)
+    s.back = r.back
+    r.x += w + gap
+    r.out.push(move s)
+}
+/// Le scelte di una tendina delle proprietà.
+fn prop_choices(id: i32) -> Vec<str> {
+    match id {
+        P_ALIGN => ["prop.alignLeft", "prop.alignCenter", "prop.alignRight"]
+        P_EFFECTS => ["prop.effectNone", "prop.effectOutline", "prop.effectShadow", "prop.effectGlow"]
+        P_HEADS => ["prop.arrowNone", "prop.arrowEnd", "prop.arrowStart", "prop.arrowBoth"]
+        P_SHAPE => ["prop.arrowClassic", "prop.arrowTapered", "prop.arrowBlock"]
+        P_BUBBLES => ["prop.bubbleRounded", "prop.bubbleRect", "prop.bubbleEllipse", "prop.bubbleLabel"]
+        P_STEPSHAPE => ["prop.stepCircle", "prop.stepSquare", "prop.stepPin", "prop.stepPlain"]
+        P_STEPFORMAT => ["prop.stepNumbers", "prop.stepLetters"]
+        P_MODE => ["prop.pixelate", "prop.blur"]
+        _ => []
+    }
+}
+fn prop_index(st: Style, id: i32) -> i32 {
+    match id { P_ALIGN => st.halign, P_EFFECTS => st.effect, P_HEADS => st.heads, P_SHAPE => st.arrow, P_BUBBLES => st.bubble, P_STEPSHAPE => st.step, P_STEPFORMAT => st.format, _ => st.mode }
+}
+/// Il nome della proprietà nello stile, e il valore scelto.
+fn prop_change(id: i32, i: i32) -> (str, str) {
+    let k = i.to_u64()
+    match id {
+        P_ALIGN => ("HAlign", align_names()[k].clone())
+        P_EFFECTS => ("Effect", effect_names()[k].clone())
+        P_HEADS => ("Arrows", heads_names()[k].clone())
+        P_SHAPE => ("ArrowShape", arrow_names()[k].clone())
+        P_BUBBLES => ("Bubble", bubble_names()[k].clone())
+        P_STEPSHAPE => ("StepShape", step_names()[k].clone())
+        P_STEPFORMAT => ("StepFormat", format_names()[k].clone())
+        _ => ("Mode", mode_names()[k].clone())
+    }
+}
+/// Valore, minimo e massimo di una casella numerica.
+fn Editor.number(e: Editor, id: i32) -> (i32, i32, i32) {
+    let st = e.sf.style_of()
+    match id {
+        P_THICK => (iclamp(st.thickness, 0, 50), 0, 50)
+        P_FONTSIZE => (iclamp(iround(st.size), 4, 200), 4, 200)
+        P_CORNERS => (iclamp(st.corner, 0, 100), 0, 100)
+        P_MAGNIFIER => (iclamp(st.magnify, 2, 8), 2, 8)
+        P_AMOUNT => (iclamp(if st.mode == 0 { st.pixel } else { st.blur }, 2, 60), 2, 60)
+        _ => (iclamp(e.sf.step_start, 0, 999), 0, 999)
+    }
+}
+fn is_number(id: i32) -> bool { match id { P_THICK | P_FONTSIZE | P_CORNERS | P_MAGNIFIER | P_AMOUNT | P_STEPSTART => true, _ => false } }
+
+/// Ricostruisce tutti gli elementi dallo stato della superficie.
+fn Editor.build(mut e: Editor) needs { Win, Gp, Com, Disk, Sys } {
+    let c = e.ui.client()
+    let p = e.ui.pal
+    let out: Vec<Spot> = []
+    let top = e.ui.u(TOP_H)
+    let props = e.ui.u(PROPS_H)
+    let status = e.ui.u(STATUS_H)
+    let side = e.ui.u(TOOL_W)
+    // Fondi e linee
+    out.push(Spot { r: rect(0, 0, c.w, top), kind: K_FILL, color: p.bar })
+    out.push(Spot { r: rect(0, top, c.w, props), kind: K_FILL, color: p.layer })
+    out.push(Spot { r: rect(0, top + props, side, c.h - top - props - status), kind: K_FILL, color: p.layer })
+    out.push(Spot { r: rect(0, c.h - status, c.w, status), kind: K_FILL, color: p.bar })
+    out.push(Spot { r: rect(0, top, c.w, 1), kind: K_FILL, color: p.line })
+    out.push(Spot { r: rect(0, top + props - 1, c.w, 1), kind: K_FILL, color: p.line })
+    out.push(Spot { r: rect(side - 1, top + props, 1, c.h - top - props - status), kind: K_FILL, color: p.line })
+    out.push(Spot { r: rect(0, c.h - status, c.w, 1), kind: K_FILL, color: p.line })
+    e.build_top(mut out, c)
+    // Se le proprietà non ci stanno si stringono per gradi: via il nome dello strumento, poi le etichette, poi "Stili rapidi"
+    for level in 0..4i32 {
+        let extra: Vec<Spot> = []
+        if e.build_props(mut extra, c, level) || level == 3 {
+            for s in extra { out.push(s.clone()) }
+            break
+        }
+    }
+    // Colonna degli strumenti
+    let b = e.ui.u(34)
+    let y = top + props + e.ui.u(7)
+    for k in tool_keys() {
+        let s = Spot { id: E_TOOL + k.0, r: rect(e.ui.u(7), y, b, b), kind: K_FLAT, tool: k.0, on: e.sf.tool == k.0, right: true, back: p.layer, corner: has_presets(k.0), tip: with_key("tool.${tool_name(k.0)}", if k.1 == 0x1B { "Esc" } else { char_of(k.1) }) }
+        if s.corner { s.tip = "${s.tip}\n${t("preset.tip")}" }
+        if k.0 == T_STEP { s.label = step_label(e.sf.next_step(), e.sf.styles[T_STEP.to_u64()].format) }
+        out.push(move s)
+        y += b + 1
+    }
+    // Barra di stato
+    let sy = c.h - status
+    let size = "${e.sf.image.w()} × ${e.sf.image.ht()} px"
+    let sw = e.ui.text_w(size)
+    out.push(Spot { r: rect(e.ui.u(8), sy, sw + 4, status), text: size, color: p.muted })
+    let zw = e.ui.u(90)
+    let zx = c.w - zw - e.ui.u(10)
+    let percent = iround(e.sf.zoom * 100.0)
+    out.push(Spot { id: E_ZOOM, r: rect(zx, sy + e.ui.u(3), zw, status - e.ui.u(5)), kind: K_COMBO, text: "$percent%", back: p.bar })
+    out.push(Spot { r: rect(zx - e.ui.u(44), sy, e.ui.u(38), status), text: "Zoom", color: p.muted, right: true })
+    if !e.message.is_empty() {
+        let x = e.ui.u(20) + sw
+        let link = !e.saved_path.is_empty()
+        out.push(Spot { id: if link { E_MESSAGE } else { 0 }, r: rect(x, sy, imin(e.ui.text_w(e.message) + 6, zx - e.ui.u(50) - x), status), kind: if link { K_LINK } else { K_LABEL }, text: e.message.clone(), color: p.muted })
+    }
+    e.ui.spots = move out
+}
+fn Editor.build_top(e: Editor, mut out: Vec<Spot>, c: Rect) needs { Win, Gp, Com, Disk, Sys } {
+    let p = e.ui.pal
+    let u = e.ui
+    let g = u.u(4)
+    let small = u.u(30)
+    let r = Row { x: u.u(12), y: u.u(8), h: u.u(32), back: p.bar }
+    r.put(Spot { id: E_UNDO, kind: K_FLAT, icon: SYM_UNDO, off: e.sf.hist.undo.is_empty(), tip: with_key("editor.undo", "Ctrl+Z") }, small, g)
+    r.put(Spot { id: E_REDO, kind: K_FLAT, icon: SYM_REDO, off: e.sf.hist.redo.is_empty(), tip: with_key("editor.redo", "Ctrl+Y") }, small, g)
+    out.push(Spot { r: rect(r.x + u.u(2), u.u(14), 1, u.u(20)), kind: K_FILL, color: p.border })
+    r.x += u.u(6)
+    let crops = e.sf.tool == T_CROP || e.sf.tool == T_CUTOUT
+    r.put(Spot { id: E_CROP, kind: K_FLAT, icon: SYM_CROP, on: e.sf.tool == T_CROP, tip: with_key("editor.crop", "C") }, small, g)
+    r.put(Spot { id: E_CUT, kind: K_FLAT, icon: SYM_CUT, on: e.sf.tool == T_CUTOUT, tip: t("editor.cutOutTip") }, small, g)
+    if crops {
+        let ok = if e.sf.tool == T_CUTOUT { e.sf.can_cut() } else { e.sf.crop.is_some() }
+        r.put(Spot { id: E_APPLY, kind: K_FLAT, icon: SYM_CHECK, color: p.accent, off: !ok, tip: with_key("editor.cropApply", "Invio") }, small, g)
+        r.put(Spot { id: E_CANCEL, kind: K_FLAT, icon: SYM_CLOSE, color: p.danger(), tip: with_key(if e.sf.tool == T_CUTOUT { "editor.cutOutCancel" } else { "editor.cropCancel" }, "Esc") }, small, g)
+    }
+    r.put(Spot { id: E_RESIZE, kind: K_FLAT, icon: SYM_RESIZE, tip: with_key("editor.resize", "Z") }, small, g)
+    r.put(Spot { id: E_LEFT, kind: K_FLAT, icon: SYM_ROTATE_LEFT, tip: with_key("editor.rotateLeft", "Ctrl+,") }, small, g)
+    r.put(Spot { id: E_RIGHT, kind: K_FLAT, icon: SYM_ROTATE_RIGHT, tip: with_key("editor.rotateRight", "Ctrl+.") }, small, g)
+    r.put(Spot { id: E_BORDER, kind: K_FLAT, icon: SYM_BORDER, tip: with_key("editor.border", "Ctrl+B") }, small, g)
+    out.push(Spot { r: rect(r.x + u.u(2), u.u(14), 1, u.u(20)), kind: K_FILL, color: p.border })
+    r.x += u.u(6)
+    for k in [(E_INSERT, SYM_IMAGE, "editor.insertImage", ""), (E_OCR, SYM_TEXT_SCAN, "editor.ocr", "Ctrl+T")] {
+        r.put(Spot { id: k.0, kind: K_FLAT, icon: k.1.clone(), text: t(k.2), tip: with_key(k.2, k.3) }, u.text_w(t(k.2)) + u.u(42), g)
+    }
+    // A destra, dall'esterno: l'azione principale piena d'accento, poi i salvataggi
+    let x = c.w - u.u(12)
+    for k in [(E_COPYEXIT, K_PRIMARY, "editor.copyExit", "", "Ctrl+Invio"), (E_SAVEAS, K_STANDARD, "editor.saveAs", "", "Ctrl+Shift+S"), (E_SAVEEXIT, K_FLAT, "editor.saveExit", SYM_SAVE, "Ctrl+Shift+Invio"), (E_COPY, K_FLAT, "editor.copy", SYM_COPY, "Ctrl+Shift+C")] {
+        let w = if k.1 == K_FLAT { small } else { u.text_w(t(k.2)) + u.u(26) }
+        x -= w
+        if x < r.x { break }
+        out.push(Spot { id: k.0, r: rect(x, r.y, w, r.h), kind: k.1, icon: k.3.clone(), text: if k.1 == K_FLAT { "" } else { t(k.2) }, tip: with_key(k.2, k.4), back: p.bar })
+        x -= g
+    }
+    for s in r.out { out.push(s.clone()) }
+}
+fn Editor.build_props(e: Editor, mut out: Vec<Spot>, c: Rect, level: i32) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let p = e.ui.pal
+    let u = e.ui
+    let st = e.sf.style_of()
+    let uses = e.sf.uses()
+    let target = e.sf.preset_target()
+    let r = Row { x: u.u(14), y: u.u(TOP_H) + u.u(8), h: u.u(28), back: p.layer }
+    let small = level >= 2
+    if level == 0 { r.put(Spot { text: tool_label(target), font: F_BOLD }, u.u(110), u.u(4)) }
+    if uses & P_LINE != 0 { e.put_swatch(mut r, P_LINECOLOR, "prop.line", st.line, true, small) }
+    if uses & P_FILL != 0 {
+        e.put_swatch(mut r, P_FILLCOLOR, "prop.fill", st.fill, false, small)
+        r.put(Spot { id: P_NOFILL, kind: K_FLAT, arrow: true, tip: t("prop.noFill") }, u.u(18), u.u(4))
+    }
+    if uses & P_THICKNESS != 0 { e.put_number(mut r, P_THICK, "prop.thickness", small) }
+    if uses & P_SHADOW != 0 { r.put(Spot { id: P_SHADOWS, kind: K_FLAT, text: t("prop.shadow"), on: st.shadow }, u.text_w(t("prop.shadow")) + u.u(18), u.u(4)) }
+    if uses & P_FONT != 0 {
+        r.put(Spot { id: P_FONTNAME, kind: K_COMBO, text: st.font.clone() }, u.u(if small { 110 } else { 150 }), u.u(4))
+        e.put_number(mut r, P_FONTSIZE, "", small)
+        let it = !is_english()
+        r.put(Spot { id: P_BOLD, kind: K_FLAT, text: if it { "G" } else { "B" }, font: F_BOLD, on: st.bold, tip: t("prop.bold") }, u.u(26), u.u(4))
+        r.put(Spot { id: P_ITALIC, kind: K_FLAT, text: if it { "C" } else { "I" }, font: F_ITALIC, on: st.italic, tip: t("prop.italic") }, u.u(26), u.u(4))
+        e.put_combo(mut r, P_ALIGN, 86, st)
+    }
+    if uses & P_EFFECT != 0 {
+        e.put_combo(mut r, P_EFFECTS, 100, st)
+        if st.effect != 0 { e.put_swatch(mut r, P_ACCENT, "prop.accent", st.accent, false, small) }
+    }
+    if uses & P_CORNER != 0 { e.put_number(mut r, P_CORNERS, "prop.corner", small) }
+    if uses & P_ARROW != 0 { e.put_combo(mut r, P_HEADS, 110, st) }
+    if uses & P_ARROWSHAPE != 0 { e.put_combo(mut r, P_SHAPE, 96, st) }
+    if uses & P_BUBBLE != 0 { e.put_combo(mut r, P_BUBBLES, 110, st) }
+    if uses & P_STEP != 0 {
+        e.put_combo(mut r, P_STEPSHAPE, 96, st)
+        e.put_combo(mut r, P_STEPFORMAT, 86, st)
+    }
+    if uses & P_MAGNIFY != 0 { e.put_number(mut r, P_MAGNIFIER, "prop.magnify", small) }
+    if uses & P_OBFUSCATE != 0 {
+        e.put_combo(mut r, P_MODE, 96, st)
+        e.put_number(mut r, P_AMOUNT, "prop.size", small)
+    }
+    let steps = e.sf.tool == T_STEP
+    for i in e.sf.items { if i.kind == T_STEP && e.sf.picked(i.id) { steps = true } }
+    if steps { e.put_number(mut r, P_STEPSTART, "prop.stepStart", small) }
+    for s in r.out { out.push(s.clone()) }
+    let w = u.text_w(t("preset.title")) + u.u(20)
+    let end = if has_presets(target) { c.w - w - u.u(20) } else { c.w - u.u(8) }
+    if has_presets(target) && level < 3 {
+        out.push(Spot { id: P_PRESETS, r: rect(c.w - w - u.u(12), r.y, w, r.h), kind: K_STANDARD, text: t("preset.title"), back: p.layer })
+    }
+    r.x <= end
+}
+fn Editor.put_swatch(e: Editor, mut r: Row, id: i32, key: str, color: u32, line: bool, small: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let u = e.ui
+    let name = t(key)
+    r.put(Spot { id, kind: K_SWATCH, text: if small { "" } else { name.clone() }, color, on: line, tip: if small { name.clone() } else { "" } }, if small { u.u(30) } else { u.text_w(name) + u.u(36) }, if id == P_FILLCOLOR { 0 } else { u.u(4) })
+}
+fn Editor.put_number(e: Editor, mut r: Row, id: i32, label: str, small: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let u = e.ui
+    if !label.is_empty() && !small { r.put(Spot { text: t(label), color: u.pal.muted }, u.text_w(t(label)) + u.u(4), u.u(4)) }
+    r.put(Spot { id, kind: K_NUMBER, text: u.number_text(id, e.number(id).0), tip: if small && !label.is_empty() { t(label) } else { "" } }, u.u(52), u.u(6))
+}
+fn Editor.put_combo(e: Editor, mut r: Row, id: i32, w: i32, st: Style) needs { Win, Gp, Com, Disk, Sys } {
+    let names = prop_choices(id)
+    r.put(Spot { id, kind: K_COMBO, text: t(names[iclamp(prop_index(st, id), 0, names.len().to_i32() - 1).to_u64()]) }, e.ui.u(w), e.ui.u(4))
+}
+
+// ---- aggiornamento -------------------------------------------------------------------------------
+
+/// Ricalcola barre e titolo e ridisegna.
+pub fn App.ed_refresh(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.editors[i].build()
+    let star = if a.editors[i].sf.modified { " *" } else { "" }
+    let _ = Win.set_window_text(a.editors[i].h, wide("${a.editors[i].title}$star – SnapBlood"))
+    redraw(a.editors[i].h)
+    redraw(a.editors[i].view)
+}
+/// Tutto ciò che segue un'azione sulla superficie: barre, casella di testo, scorrimento, menu, salvataggio automatico.
+pub fn App.ed_sync(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let ev = std.mem.replace(mut a.editors[i].sf.ev, Events {})
+    if a.editors[i].sf.tool != T_STAMP && a.editors[i].message == t("stamp.hint") { a.editors[i].message = "" }
+    a.ed_text_box(i)
+    if ev.grown is .Some(at) { a.ed_grown(i, at) } else if ev.resized { a.ed_layout_view(i) }
+    if ev.changed {
+        a.ed_refresh(i)
+        if a.editors[i].sf.modified && a.editors[i].closing == 0 { let _ = Win.set_timer(a.editors[i].h, 1, 1500, 0) }
+    } else { redraw(a.editors[i].view) }
+    if ev.context.is_some() { a.ed_context(i) }
+    if ev.stamp { a.show_stamps(i) }
+}
+/// Dispone la finestra figlia e le barre di scorrimento.
+pub fn App.ed_layout_view(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let u = a.editors[i].ui.dpi
+    let c = a.editors[i].ui.client()
+    let y = (TOP_H + PROPS_H) * u / 96
+    let x = TOOL_W * u / 96
+    let _ = Win.move_window(a.editors[i].view, x, y, imax(10, c.w - x), imax(10, c.h - y - STATUS_H * u / 96), 1)
+    a.ed_scroll_to(i, a.editors[i].scroll)
+}
+fn App.ed_scroll_to(mut a: App, i: u64, want: Point) needs { Win, Gp, Com, Disk, Sys } {
+    let v = a.editors[i].view
+    let w = a.editors[i].sf.w()
+    let h = a.editors[i].sf.h()
+    // Le barre che compaiono stringono la vista: il secondo giro rimette le misure a posto
+    for _n in 0..2u32 {
+        let c = client_rect(v)
+        let p = Point { x: iclamp(want.x, 0, imax(0, w - c.w)), y: iclamp(want.y, 0, imax(0, h - c.h)) }
+        a.editors[i].scroll = p
+        let _ = Win.scroll_info(v, 0, ScrollInfo { mask: 7, max: imax(0, w - 1), page: c.w.to_u32(), pos: p.x }, 1)
+        let _ = Win.scroll_info(v, 1, ScrollInfo { mask: 7, max: imax(0, h - 1), page: c.h.to_u32(), pos: p.y }, 1)
+    }
+    a.ed_place_box(i)
+    redraw(v)
+}
+/// Dove sta la superficie dentro la vista.
+fn Editor.origin(e: Editor) -> Point needs { Win, Gp, Com, Disk, Sys } {
+    let c = client_rect(e.view)
+    Point { x: imax(0, (c.w - e.sf.w()) / 2) - e.scroll.x, y: imax(0, (c.h - e.sf.h()) / 2) - e.scroll.y }
+}
+fn Editor.center(e: Editor) -> PointF needs { Win, Gp, Com, Disk, Sys } {
+    let c = client_rect(e.view)
+    let o = e.origin()
+    let vis = rect(0, 0, c.w, c.h).cross(rect(o.x, o.y, e.sf.w(), e.sf.h()))
+    pt((vis.x + vis.w / 2 - o.x).to_f32() / e.sf.zoom, (vis.y + vis.h / 2 - o.y).to_f32() / e.sf.zoom)
+}
+/// La tela si è allargata: la finestra cresce e lo scorrimento compensa, così ciò che si guardava resta fermo.
+fn App.ed_grown(mut a: App, i: u64, at: Point) needs { Win, Gp, Com, Disk, Sys } {
+    let h = a.editors[i].h
+    let s = a.editors[i].scroll
+    let z = a.editors[i].sf.zoom
+    if a.cfg.s.editor_fit_window_to_image && Win.is_zoomed(h) == 0 {
+        let r0 = RECT {}
+        let _ = Win.get_window_rect(h, mut r0)
+        let r = r0.rect()
+        let c = client_rect(a.editors[i].view)
+        let area = work_area_at(Point { x: r.x + r.w / 2, y: r.y + r.h / 2 })
+        let w = imax(r.w, imin(a.editors[i].sf.w() + r.w - c.w + 24, area.w * 9 / 10))
+        let ht = imax(r.h, imin(a.editors[i].sf.h() + r.h - c.h + 24, area.h * 9 / 10))
+        if w != r.w || ht != r.h {
+            let x = iclamp(r.x - (w - r.w) / 2, area.x, imax(area.x, area.right() - w))
+            let y = iclamp(r.y - (ht - r.h) / 2, area.y, imax(area.y, area.bottom() - ht))
+            let _ = Win.set_window_pos(h, 0, x, y, w, ht, 0x14)
+        }
+    }
+    a.ed_layout_view(i)
+    a.ed_scroll_to(i, Point { x: s.x + iround(at.x.to_f32() * z), y: s.y + iround(at.y.to_f32() * z) })
+}
+pub fn App.ed_say(mut a: App, i: u64, text: str, path: str) needs { Win, Gp, Com, Disk, Sys } {
+    a.editors[i].message = text.clone()
+    a.editors[i].saved_path = path.clone()
+    a.ed_refresh(i)
+}
+fn App.ed_zoom(mut a: App, i: u64, z: f32) needs { Win, Gp, Com, Disk, Sys } {
+    a.editors[i].sf.set_zoom(z)
+    a.ed_drop_box(i)
+    a.ed_sync(i)
+    a.ed_refresh(i)
+}
+fn App.ed_zoom_fit(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let c = client_rect(a.editors[i].view)
+    let img = a.editors[i].sf.image
+    a.ed_zoom(i, fmin((c.w.to_f32() - 8.0) / img.w().to_f32(), (c.h.to_f32() - 8.0) / img.ht().to_f32()))
+}
+fn App.ed_zoom_step(mut a: App, i: u64, up: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let now = iround(a.editors[i].sf.zoom * 100.0)
+    let next = if up { 600i32 } else { 25 }
+    for z in zoom_levels() { if up && z > now && z < next { next = z } else if !up && z < now && z > next { next = z } }
+    a.ed_zoom(i, next.to_f32() / 100.0)
+}
+
+// ---- casella di testo ----------------------------------------------------------------------------
+
+/// Crea o toglie la casella quando un testo entra in modifica o ne esce.
+fn App.ed_text_box(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    if a.editors[i].sf.editing == a.editors[i].edit_for { return }
+    a.ed_drop_box(i)
+    if a.editors[i].sf.text_box() is .Some(b) {
+        let item = b.1
+        let align: u32 = if item.st.halign == 1 { 1 } else if item.st.halign == 2 { 2 } else { 0 }
+        // Figlia, visibile, più righe, scorrimento automatico, Invio va a capo
+        let h = Win.create_window(0, wide("EDIT"), wide(item.text.replace("\n", "\r\n")), 0x500010C4 | align, 0, 0, 40, 20, a.editors[i].view, 0, Win.module(0), 0)
+        let fill = if alpha_of(item.st.fill) == 255 { item.st.fill } else if brightness(item.st.line) > 0.6 { rgb(48, 48, 48) } else { WHITE }
+        a.editors[i].edit = h
+        a.editors[i].edit_for = item.id
+        a.editors[i].edit_ink = colorref(item.st.line)
+        a.editors[i].edit_back = colorref(fill)
+        a.editors[i].edit_brush = Win.create_brush(colorref(fill))
+        let px = item.st.px() * a.editors[i].sf.zoom
+        a.editors[i].edit_font = Win.create_font(0 - imax(1, iround(px)), 0, 0, 0, if item.st.bold { 700 } else { 400 }, if item.st.italic { 1 } else { 0 }, 0, 0, 1, 0, 0, 5, 0, wide(item.st.font))
+        let _ = Win.send_message(h, 0x30, a.editors[i].edit_font, 1)
+        a.ed_place_box(i)
+        let _ = Win.set_focus(h)
+        let _ = Win.send_message(h, 0xB1, 0, -1)
+    }
+}
+fn App.ed_place_box(a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    if a.editors[i].edit == 0 { return }
+    if a.editors[i].sf.text_box() is .Some(b) {
+        let o = a.editors[i].origin()
+        let _ = Win.move_window(a.editors[i].edit, b.0.x + o.x, b.0.y + o.y, b.0.w, b.0.h, 1)
+    }
+}
+fn App.ed_drop_box(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.editors[i].edit_for = 0
+    if a.editors[i].edit == 0 { return }
+    let h = a.editors[i].edit
+    a.editors[i].edit = 0
+    let focused = Win.get_focus() == h
+    let _ = Win.destroy_window(h)
+    let _ = Win.delete_object(a.editors[i].edit_font)
+    let _ = Win.delete_object(a.editors[i].edit_brush)
+    if focused { let _ = Win.set_focus(a.editors[i].h) }
+}
+pub fn App.ed_read_box(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } { if a.editors[i].edit != 0 { a.editors[i].sf.draft = window_text(a.editors[i].edit) } }
+
+/// Tasti della casella di testo: Esc e Invio confermano, Maiusc+Invio va a capo, Ctrl+A seleziona tutto.
+pub fn App.ed_box_key(mut a: App, i: u64, k: i32) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    if k == 65 && key_down(0x11) {
+        let _ = Win.send_message(a.editors[i].edit, 0xB1, 0, -1)
+        return true
+    }
+    if k != 0x1B && (k != 0x0D || key_down(0x10)) { return false }
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    a.ed_sync(i)
+    true
+}
+
+// ---- messaggi ------------------------------------------------------------------------------------
+
+pub fn App.ed_msg(mut a: App, h: u64, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    let i = a.editor_of(h) ?? return .None
+    if h == a.editors[i].view { return a.ed_view_msg(i, m, w, l) }
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(h, mut p)
+            let g = a.editors[i].ui.begin(a.pal.background)
+            a.editors[i].ui.draw(g)
+            g.free()
+            a.editors[i].ui.show(dc, p.rc.rect())
+            let _ = Win.end_paint(h, p)
+        }
+        0x14 => return .Some(1)
+        0x05 => {
+            if w != 1 {
+                a.ed_layout_view(i)
+                a.ed_refresh(i)
+            }
+        }
+        0x24 => {
+            let mm = MinMax {}
+            let _ = Win.peek_minmax(mut mm, l.to_u64(), 40)
+            let least = min_size(a.editors[i].ui.dpi, work_area_at(cursor_position()))
+            mm.minx = least.x
+            mm.miny = least.y
+            let _ = Win.poke_minmax(l.to_u64(), mm, 40)
+        }
+        // Su un monitor con un'altra scala la finestra resta com'è: icone e immagine sono in pixel
+        0x2E0 => {}
+        0x200 | 0x201 | 0x202 | 0x203 | 0x2A3 => {
+            let id = a.editors[i].ui.mouse(m, l)
+            if m == 0x201 { let _ = Win.set_focus(h) }
+            a.hint(a.spot_tip(a.editors[i].ui))
+            if id != 0 { a.ed_click(i, id, mouse_point(l)) }
+        }
+        0x205 => {
+            let id = a.editors[i].ui.at(mouse_point(l))
+            if id >= E_TOOL && id < E_TOOL + TOOL_COUNT { a.ed_tool(i, id - E_TOOL, true) }
+        }
+        0x20A => a.ed_wheel(i, w)
+        0x100 => if !a.ed_key(i, w.to_i32()) { return .None }
+        0x113 => {
+            let _ = Win.kill_timer(h, 1)
+            a.ed_autosave(i)
+        }
+        0x233 => {
+            let files = image_files(dropped_files(w))
+            Win.drag_finish(w)
+            a.ed_insert(i, files)
+        }
+        0x06 => if w & 0xFFFF == 0 {
+            a.hint("")
+            return .None
+        } else { return .None }
+        0x10 => a.ed_close(i)
+        0x16 => if w != 0 { a.ed_save_now(i) }
+        _ => return .None
+    }
+    .Some(0)
+}
+pub fn App.spot_tip(a: App, u: Ui) -> str {
+    let _ = a
+    if u.hot != 0 && u.down == 0 { if u.find(u.hot) is .Some(i) { return u.spots[i].tip.clone() } }
+    ""
+}
+fn App.ed_view_msg(mut a: App, i: u64, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    let v = a.editors[i].view
+    let o = a.editors[i].origin()
+    let q = mouse_point(l)
+    let c = Point { x: q.x - o.x, y: q.y - o.y }
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(v, mut p)
+            a.ed_paint_view(i, o)
+            let r = p.rc.rect()
+            let _ = Win.bitblt(dc, r.x, r.y, r.w, r.h, a.editors[i].back.dc, r.x, r.y, 0x00CC0020)
+            let _ = Win.end_paint(v, p)
+            return .Some(0)
+        }
+        0x14 => return .Some(1)
+        0x20 => {
+            if l & 0xFFFF != 1 { return .None }
+            let at = cursor_position()
+            let _ = Win.screen_to_client(v, mut at)
+            let _ = Win.set_cursor(Win.load_cursor(0, a.editors[i].sf.cursor(Point { x: at.x - o.x, y: at.y - o.y }).to_u64()))
+            return .Some(1)
+        }
+        0x200 => {
+            if c == a.editors[i].last { return .Some(0) }
+            a.editors[i].last = c
+            a.hint("")
+            a.editors[i].ui.set_hot(0)
+            if a.editors[i].sf.mouse_move(c, key_down(0x10), key_down(0x11)) { a.ed_sync(i) }
+        }
+        0x201 => {
+            a.editors[i].ui.focus = 0
+            a.ed_read_box(i)
+            let _ = Win.set_focus(a.editors[i].h)
+            let _ = Win.set_capture(v)
+            a.editors[i].sf.mouse_down(c, key_down(0x10), mut a.cache)
+            a.ed_sync(i)
+        }
+        0x202 => {
+            let _ = Win.release_capture()
+            a.editors[i].sf.mouse_up()
+            a.ed_sync(i)
+        }
+        0x203 => {
+            a.editors[i].sf.double_click(c)
+            a.ed_sync(i)
+        }
+        0x204 => {
+            a.ed_read_box(i)
+            a.editors[i].sf.right_down(c)
+            a.ed_sync(i)
+        }
+        0x20A => a.ed_wheel(i, w)
+        0x114 | 0x115 => a.ed_scrollbar(i, m == 0x115, (w & 0xFFFF).to_i32())
+        // La casella di testo: colori e contenuto
+        0x133 => {
+            let _ = Win.set_text_color(w, a.editors[i].edit_ink)
+            let _ = Win.set_bk_color(w, a.editors[i].edit_back)
+            return .Some(a.editors[i].edit_brush.to_i64())
+        }
+        0x111 => {
+            if (w >> 16) & 0xFFFF == 0x300 { a.ed_read_box(i) }
+            if (w >> 16) & 0xFFFF == 0x200 && l.to_u64() == a.editors[i].edit && a.editors[i].edit != 0 {
+                a.ed_read_box(i)
+                a.editors[i].sf.commit_text()
+                a.ed_sync(i)
+            }
+        }
+        0x2E0 => {}
+        _ => return .None
+    }
+    .Some(0)
+}
+fn App.ed_paint_view(mut a: App, i: u64, o: Point) needs { Win, Gp, Com, Disk, Sys } {
+    let c = client_rect(a.editors[i].view)
+    if a.editors[i].back.dc == 0 || a.editors[i].back.w < c.w || a.editors[i].back.h < c.h {
+        if a.editors[i].back.dc != 0 { a.editors[i].back.free() }
+        a.editors[i].back = Dib.new(imax(1, c.w), imax(1, c.h))
+    }
+    let g = Gfx.dc(a.editors[i].back.dc)
+    g.clear(a.pal.canvas)
+    let clip = rect(0, 0, c.w, c.h).offset(0 - o.x, 0 - o.y).cross(rect(0, 0, a.editors[i].sf.w(), a.editors[i].sf.h()))
+    if !clip.empty() {
+        g.shift(o.x.to_f32(), o.y.to_f32())
+        g.clip(clip)
+        a.editors[i].sf.paint(g, clip, a.pal.dark, mut a.cache)
+    }
+    g.free()
+}
+fn App.ed_scrollbar(mut a: App, i: u64, vertical: bool, code: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let info = ScrollInfo {}
+    let _ = Win.get_scroll_info(a.editors[i].view, if vertical { 1 } else { 0 }, mut info)
+    let page = info.page.to_i32()
+    let to = match code { 0 => info.pos - 40, 1 => info.pos + 40, 2 => info.pos - page, 3 => info.pos + page, 4 | 5 => info.track, 6 => 0, 7 => info.max, _ => return }
+    let s = a.editors[i].scroll
+    a.ed_scroll_to(i, if vertical { Point { x: s.x, y: to } } else { Point { x: to, y: s.y } })
+}
+pub fn wheel_delta(w: u64) -> i32 {
+    let d = ((w >> 16) & 0xFFFF).to_i32()
+    if d >= 0x8000 { d - 0x10000 } else { d }
+}
+fn App.ed_wheel(mut a: App, i: u64, w: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let d = wheel_delta(w)
+    if key_down(0x11) { return a.ed_zoom_step(i, d > 0) }
+    let s = a.editors[i].scroll
+    a.ed_scroll_to(i, if key_down(0x10) { Point { x: s.x - d, y: s.y } } else { Point { x: s.x, y: s.y - d } })
+}
+
+// ---- comandi -------------------------------------------------------------------------------------
+
+fn App.ed_style(mut a: App, i: u64, name: str, value: str) needs { Win, Gp, Com, Disk, Sys } {
+    a.editors[i].sf.change_style(name, value)
+    a.ed_sync(i)
+}
+/// Applica il valore scritto in una casella numerica.
+fn App.ed_number(mut a: App, i: u64, id: i32, v: i32) needs { Win, Gp, Com, Disk, Sys } {
+    if id == P_STEPSTART {
+        a.editors[i].sf.step_start = v
+        a.ed_refresh(i)
+        return
+    }
+    let mode = a.editors[i].sf.style_of().mode
+    a.ed_style(i, match id { P_THICK => "Thickness", P_FONTSIZE => "FontSize", P_CORNERS => "CornerRadius", P_MAGNIFIER => "Magnify", _ => if mode == 0 { "PixelSize" } else { "BlurRadius" } }, "$v")
+}
+fn flag_text(b: bool) -> str { if b { "True" } else { "False" } }
+fn App.ed_click(mut a: App, i: u64, id: i32, at: Point) needs { Win, Gp, Com, Disk, Sys } {
+    a.hint("")
+    a.editors[i].ui.focus = 0
+    let st = a.editors[i].sf.style_of()
+    if id >= E_TOOL && id < E_TOOL + TOOL_COUNT { return a.ed_tool(i, id - E_TOOL, false) }
+    if is_number(id) {
+        let n = a.editors[i].number(id)
+        let v = a.editors[i].ui.number_click(id, at, n.0, n.1, n.2, 1)
+        if v is .Some(x) { a.ed_number(i, id, x) } else { a.ed_refresh(i) }
+        return
+    }
+    let choices = prop_choices(id)
+    if !choices.is_empty() {
+        let items: Vec<MenuItem> = []
+        for k in 0..choices.len() { items.push(MenuItem { id: k.to_i32() + 1, text: t(choices[k]), on: k.to_i32() == prop_index(st, id) }) }
+        return a.drop_menu(a.editors[i].ui, id, R_ED_PROP + id, a.editors[i].id, move items)
+    }
+    match id {
+        E_UNDO => a.editors[i].sf.undo()
+        E_REDO => a.editors[i].sf.redo()
+        E_CROP => a.editors[i].sf.set_tool(T_CROP)
+        E_CUT => a.editors[i].sf.set_tool(T_CUTOUT)
+        E_APPLY => a.ed_apply(i)
+        E_CANCEL => a.editors[i].sf.set_tool(T_SELECT)
+        E_RESIZE => return a.ask_size(i)
+        E_LEFT => a.editors[i].sf.rotate(false)
+        E_RIGHT => a.editors[i].sf.rotate(true)
+        E_BORDER => return a.ask_border(i)
+        E_INSERT => a.todo.push(Todo { kind: M_OPEN, tag: R_ED_INSERT, who: a.editors[i].id, owner: a.editors[i].h, text: OPEN_FILTER, color: 1 })
+        E_OCR => return a.ed_ocr(i)
+        E_COPY => a.ed_copy(i)
+        E_SAVEEXIT => return a.ed_save_close(i, false)
+        E_SAVEAS => a.ed_save(i, true)
+        E_COPYEXIT => return a.ed_save_close(i, true)
+        P_LINECOLOR => a.ed_color(i, 0, st.line)
+        P_FILLCOLOR => a.ed_color(i, 1, st.fill)
+        P_ACCENT => a.ed_color(i, 2, st.accent)
+        P_NOFILL => return a.drop_menu(a.editors[i].ui, P_FILLCOLOR, R_ED_NOFILL, a.editors[i].id, [menu_item(1, t("prop.noFill"))])
+        P_SHADOWS => a.editors[i].sf.change_style("Shadow", flag_text(!st.shadow))
+        P_BOLD => a.editors[i].sf.change_style("Bold", flag_text(!st.bold))
+        P_ITALIC => a.editors[i].sf.change_style("Italic", flag_text(!st.italic))
+        P_FONTNAME => {
+            if a.editors[i].fonts.is_empty() { a.editors[i].fonts = font_names() }
+            let items: Vec<MenuItem> = []
+            for k in 0..a.editors[i].fonts.len() { items.push(MenuItem { id: k.to_i32() + 1, text: a.editors[i].fonts[k].replace("&", "&&"), on: a.editors[i].fonts[k] == st.font }) }
+            return a.drop_menu(a.editors[i].ui, id, R_ED_PROP + id, a.editors[i].id, move items)
+        }
+        P_PRESETS => return a.show_presets(i, a.editors[i].sf.preset_target())
+        E_MESSAGE => a.todo.push(Todo { kind: M_MENU, tag: R_ED_SAVED, who: a.editors[i].id, owner: a.editors[i].h, items: [menu_item(1, t("editor.copyPath")), menu_item(2, t("editor.openFolder"))] })
+        E_ZOOM => {
+            let items: Vec<MenuItem> = []
+            let now = iround(a.editors[i].sf.zoom * 100.0)
+            for z in zoom_levels() { items.push(MenuItem { id: z, text: "$z%", on: z == now }) }
+            items.push(menu_item(1, t("editor.zoomFit")))
+            return a.drop_menu(a.editors[i].ui, id, R_ED_ZOOM, a.editors[i].id, move items)
+        }
+        _ => {}
+    }
+    a.ed_sync(i)
+}
+/// Apre un menu sotto un elemento, come una tendina.
+pub fn App.drop_menu(mut a: App, u: Ui, id: i32, tag: i32, who: i64, move items: Vec<MenuItem>) needs { Win, Gp, Com, Disk, Sys } {
+    let r = u.area(id)
+    let p = Point { x: r.x, y: r.bottom() + 2 }
+    let _ = Win.client_to_screen(u.h, mut p)
+    a.todo.push(Todo { kind: M_MENU, tag, who, owner: u.h, items, at: .Some(p) })
+}
+fn App.ed_color(mut a: App, i: u64, which: i32, now: u32) {
+    a.todo.push(Todo { kind: M_COLOR, tag: R_ED_COLOR + which, who: a.editors[i].id, owner: a.editors[i].h, color: if alpha_of(now) == 0 { WHITE } else { now } })
+}
+/// Clic su uno strumento: lo sceglie; se è già attivo, o col tasto destro, apre gli stili rapidi. Il timbro apre il selettore.
+fn App.ed_tool(mut a: App, i: u64, tool: i32, right: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if tool == T_STAMP { return a.show_stamps(i) }
+    if right && !has_presets(tool) { return }
+    if has_presets(tool) && (right || a.editors[i].sf.tool == tool) {
+        let same = false
+        for it in a.editors[i].sf.selected_items() { if it.kind == tool { same = true } }
+        if a.editors[i].sf.tool != tool && !same {
+            a.editors[i].sf.set_tool(tool)
+            a.ed_sync(i)
+        }
+        return a.show_presets(i, tool)
+    }
+    a.editors[i].sf.set_tool(tool)
+    a.ed_sync(i)
+}
+fn App.ed_apply(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } { if a.editors[i].sf.tool == T_CUTOUT { a.editors[i].sf.apply_cut() } else { a.editors[i].sf.apply_crop() } }
+fn App.ed_insert(mut a: App, i: u64, files: [str]) needs { Win, Gp, Com, Disk, Sys } {
+    for f in files {
+        if load_image_file(f) is .Some(b) { a.editors[i].sf.add_image(b, a.editors[i].center()) } else {
+            log_error("Immagine da inserire non leggibile: $f")
+            a.ask(0, 0, a.editors[i].h, file_name(f), ASK_ERROR)
+        }
+    }
+    a.ed_sync(i)
+}
+fn App.ed_copy(mut a: App, i: u64) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let b = a.editors[i].sf.render(mut a.cache)
+    let ok = copy_image(a.main, b)
+    b.free()
+    a.ed_say(i, t(if ok { "editor.copied" } else { "dest.failed" }), "")
+    ok
+}
+fn App.ed_copy_items(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let list = a.editors[i].sf.selected_items()
+    if list.is_empty() { return }
+    free_images(a.clip)
+    a.clip = dup_items(list)
+    let _ = copy_marker(a.main)
+}
+/// Copie degli oggetti con immagini proprie, da usare fuori dal loro editor.
+pub fn dup_items(items: [Item]) -> Vec<Item> needs { Gp } {
+    let out: Vec<Item> = []
+    for i in items {
+        let c = i.clone()
+        if c.img.ok() { c.img = c.img.dup() }
+        out.push(move c)
+    }
+    out
+}
+pub fn free_images(items: [Item]) needs { Gp } { for i in items { if i.img.ok() { i.img.free() } } }
+fn App.ed_paste(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    if has_marker() && !a.clip.is_empty() {
+        let list = dup_items(a.clip)
+        for it in list { if it.img.ok() { a.editors[i].sf.owned.push(it.img) } }
+        a.editors[i].sf.add_copies(list)
+    } else if clipboard_image(a.main) is .Some(b) { a.editors[i].sf.add_image(b, a.editors[i].center()) } else if clipboard_text(a.main) is .Some(s) {
+        a.editors[i].sf.paste_text(s, a.editors[i].center())
+    }
+}
+fn App.ed_context(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let items: Vec<MenuItem> = []
+    let s = a.editors[i].sf.selected_items()
+    if a.editors[i].sf.has_text() {
+        items = [menu_key(50, t("ocr.copy"), "Ctrl+C"), menu_key(51, t("ocr.selectAll"), "Ctrl+A"), menu_key(52, t("ocr.close"), "Esc")]
+    } else {
+        let off = s.is_empty()
+        for k in [(1i32, "menu.toFront", "Home"), (2, "menu.forward", "key.pageUp"), (3, "menu.backward", "key.pageDown"), (4, "menu.toBack", "key.end"), (0, "", ""), (5, "menu.duplicate", "Ctrl+D"), (6, "menu.copy", "Ctrl+C"), (7, "menu.cut", "Ctrl+X"), (8, "menu.paste", "Ctrl+V"), (9, "menu.delete", "key.delete")] {
+            if k.0 == 0 { items.push(menu_sep()) } else {
+                let m = menu_key(k.0, t(k.1), if k.2.starts_with("key.") { t(k.2) } else { k.2.clone() })
+                m.off = off && k.0 != 8
+                items.push(move m)
+            }
+        }
+        if s.len() == 1 && has_presets(s[0].kind) {
+            items.push(menu_sep())
+            items.push(menu_item(10, t("menu.savePreset")))
+        }
+        let brace = false
+        for it in s { if it.kind == T_BRACE { brace = true } }
+        if brace { items.push(menu_item(11, t("menu.flipBrace"))) }
+    }
+    a.todo.push(Todo { kind: M_MENU, tag: R_ED_MENU, who: a.editors[i].id, owner: a.editors[i].h, items })
+}
+const FRONT: i32 = 2147483647
+const BOTTOM: i32 = -2147483647
+/// Le risposte di menu e finestre aperti dall'editor.
+pub fn App.ed_reply(mut a: App, r: Reply) needs { Win, Gp, Com, Disk, Sys } {
+    let i = a.editor(r.who) ?? return
+    if r.tag == R_ED_UNSAVED {
+        a.editors[i].closing = 0
+        if r.code == YES {
+            a.editors[i].discard = true
+            a.ed_close(i)
+        }
+        return
+    }
+    if r.code == 0 { return }
+    if r.tag >= R_ED_PROP {
+        let id = r.tag - R_ED_PROP
+        if id == P_FONTNAME { return a.ed_style(i, "FontName", a.editors[i].fonts[r.code.to_u64() - 1].clone()) }
+        let c = prop_change(id, r.code - 1)
+        return a.ed_style(i, c.0, c.1)
+    }
+    match r.tag {
+        30 | 31 | 32 => {
+            let text = color_text(r.color)
+            let list: Vec<str> = [text.clone()]
+            for c in a.cfg.s.recent_colors { if c != text && list.len() < 16 { list.push(c.clone()) } }
+            a.cfg.s.recent_colors = list
+            return a.ed_style(i, if r.tag == 31 { "Fill" } else if r.tag == 32 { "Accent" } else { "Line" }, text)
+        }
+        R_ED_NOFILL => return a.ed_style(i, "Fill", "#00FFFFFF")
+        R_ED_INSERT => {
+            let files: Vec<str> = []
+            for f in r.text.split("|") { files.push(f.clone()) }
+            return a.ed_insert(i, files)
+        }
+        R_ED_STAMPS => {
+            let folder = a.cfg.stamps_folder()
+            let _ = make_dirs(folder)
+            for f in r.text.split("|") {
+                let to = join_path(folder, file_name(f))
+                if same_path(to, f) { continue }
+                if !copy_to(f, next_free_path(to)) { log_error("Timbro non copiato: $f") }
+            }
+            return a.show_stamps(i)
+        }
+        R_ED_SAVED => if r.code == 1 { let _ = copy_text(a.main, a.editors[i].saved_path) } else { show_in_explorer(a.editors[i].saved_path) }
+        R_ED_ZOOM => return if r.code == 1 { a.ed_zoom_fit(i) } else { a.ed_zoom(i, r.code.to_f32() / 100.0) }
+        R_ED_MENU => match r.code {
+            1 => a.editors[i].sf.reorder(FRONT)
+            2 => a.editors[i].sf.reorder(1)
+            3 => a.editors[i].sf.reorder(-1)
+            4 => a.editors[i].sf.reorder(BOTTOM)
+            5 => a.ed_duplicate(i)
+            6 => a.ed_copy_items(i)
+            7 => {
+                a.ed_copy_items(i)
+                a.editors[i].sf.delete_selection()
+            }
+            8 => a.ed_paste(i)
+            9 => a.editors[i].sf.delete_selection()
+            10 => {
+                let it = a.editors[i].sf.selected_items()
+                if it.len() == 1 {
+                    let list = a.cfg.presets(it[0].kind)
+                    list.push(it[0].st.clone())
+                    a.cfg.set_presets(it[0].kind, list)
+                    a.cfg.save()
+                    a.ed_say(i, tf("preset.saved", ["${list.len()}"]), "")
+                }
+            }
+            11 => a.editors[i].sf.flip_braces()
+            50 => a.ed_copy_words(i)
+            51 => a.editors[i].sf.select_all_text()
+            52 => a.editors[i].sf.hide_text()
+            _ => {}
+        }
+        _ => {}
+    }
+    a.ed_sync(i)
+}
+fn App.ed_duplicate(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let list = a.editors[i].sf.selected_items()
+    a.editors[i].sf.add_copies(list)
+}
+fn App.ed_copy_words(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    let s = a.editors[i].sf.recognized()
+    if s.is_empty() { return }
+    let _ = copy_text(a.main, s)
+    a.ed_say(i, t("ocr.copied"), "")
+}
+
+// ---- tastiera ------------------------------------------------------------------------------------
+
+fn App.ed_key(mut a: App, i: u64, k: i32) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let ctrl = key_down(0x11)
+    let shift = key_down(0x10)
+    if key_down(0x12) { return false }
+    if ctrl {
+        match k {
+            0x0D => {
+                a.ed_save_close(i, !shift)
+                return true
+            }
+            83 => {
+                a.ed_save(i, shift)
+                return true
+            }
+            84 => {
+                a.ed_ocr(i)
+                return true
+            }
+            66 => {
+                a.ask_border(i)
+                return true
+            }
+            0xBE | 0xBC => {
+                a.editors[i].sf.rotate(k == 0xBE)
+                a.ed_sync(i)
+                return true
+            }
+            0x30 | 0x60 => {
+                a.ed_zoom(i, 1.0)
+                return true
+            }
+            0x39 | 0x69 => {
+                a.ed_zoom_fit(i)
+                return true
+            }
+            0xBB | 0x6B | 0xBD | 0x6D => {
+                a.ed_zoom_step(i, k == 0xBB || k == 0x6B)
+                return true
+            }
+            67 => if shift {
+                let _ = a.ed_copy(i)
+                return true
+            }
+            _ => {}
+        }
+    }
+    // Una casella numerica col fuoco usa cifre, frecce su e giù, Invio ed Esc
+    let f = a.editors[i].ui.focus
+    if f != 0 && is_number(f) {
+        if k == 0x0D || k == 0x1B || k == 9 {
+            a.editors[i].ui.focus = 0
+            a.editors[i].ui.typed = ""
+            a.ed_refresh(i)
+        } else {
+            let n = a.editors[i].number(f)
+            let v = a.editors[i].ui.number_key(k, n.0, n.1, n.2, 1)
+            if v is .Some(x) { a.ed_number(i, f, x) } else { a.ed_refresh(i) }
+        }
+        return true
+    }
+    if a.editors[i].sf.has_text() {
+        if k == 0x1B {
+            a.editors[i].sf.hide_text()
+            a.ed_say(i, "", "")
+            return true
+        }
+        if ctrl && k == 67 {
+            a.ed_copy_words(i)
+            return true
+        }
+        if ctrl && k == 65 {
+            a.editors[i].sf.select_all_text()
+            a.ed_sync(i)
+            return true
+        }
+    }
+    let step: f32 = if shift { 10.0 } else { 1.0 }
+    let tool = a.editors[i].sf.tool
+    if ctrl {
+        match k {
+            90 => if shift { a.editors[i].sf.redo() } else { a.editors[i].sf.undo() }
+            89 => a.editors[i].sf.redo()
+            67 => a.ed_copy_items(i)
+            88 => {
+                a.ed_copy_items(i)
+                a.editors[i].sf.delete_selection()
+            }
+            86 => a.ed_paste(i)
+            68 => a.ed_duplicate(i)
+            65 => a.editors[i].sf.select_all()
+            0x25 => a.editors[i].sf.nudge_size(0.0 - step, 0.0)
+            0x27 => a.editors[i].sf.nudge_size(step, 0.0)
+            0x26 => a.editors[i].sf.nudge_size(0.0, 0.0 - step)
+            0x28 => a.editors[i].sf.nudge_size(0.0, step)
+            _ => return false
+        }
+        a.ed_sync(i)
+        return true
+    }
+    match k {
+        0x2E => a.editors[i].sf.delete_selection()
+        9 => if tool == T_CUTOUT { a.editors[i].sf.turn_cut() } else { a.editors[i].sf.select_next() }
+        0x24 => a.editors[i].sf.reorder(FRONT)
+        0x23 => a.editors[i].sf.reorder(BOTTOM)
+        0x21 => a.editors[i].sf.reorder(1)
+        0x22 => a.editors[i].sf.reorder(-1)
+        0x25 => a.editors[i].sf.nudge(0.0 - step, 0.0)
+        0x27 => a.editors[i].sf.nudge(step, 0.0)
+        0x26 => a.editors[i].sf.nudge(0.0, 0.0 - step)
+        0x28 => a.editors[i].sf.nudge(0.0, step)
+        0x0D => if !a.editors[i].sf.end_polyline() { if tool == T_CROP || tool == T_CUTOUT { a.ed_apply(i) } else { a.editors[i].sf.create_default(a.editors[i].center(), mut a.cache) } }
+        0x1B => if !a.editors[i].sf.end_polyline() { if tool != T_SELECT { a.editors[i].sf.set_tool(T_SELECT) } else { a.editors[i].sf.select([]) } }
+        67 => a.editors[i].sf.set_tool(T_CROP)
+        88 => a.editors[i].sf.set_tool(T_CUTOUT)
+        90 => {
+            a.ask_size(i)
+            return true
+        }
+        _ => {
+            if shift { return false }
+            let n = if k >= 0x61 && k <= 0x69 { k - 0x60 } else if k >= 0x31 && k <= 0x39 { k - 0x30 } else { 0 }
+            if n > 0 {
+                let target = a.editors[i].sf.preset_target()
+                let list = a.cfg.presets(target)
+                if !has_presets(target) || n.to_u64() > list.len() { return true }
+                a.editors[i].sf.apply_preset(target, list[n.to_u64() - 1])
+                a.ed_sync(i)
+                a.ed_say(i, tf("preset.applied", ["$n", t("tool.${tool_name(target)}")]), "")
+                return true
+            }
+            let hit = false
+            for e in tool_keys() {
+                if e.1 == k {
+                    hit = true
+                    if e.0 == T_STAMP {
+                        a.show_stamps(i)
+                        return true
+                    }
+                    a.editors[i].sf.set_tool(e.0)
+                }
+            }
+            if !hit { return false }
+        }
+    }
+    a.ed_sync(i)
+    true
+}
+
+// ---- salvataggio e chiusura ------------------------------------------------------------------------
+
+/// Salva scrive sempre PNG: un file di un altro formato resta com'è e accanto nasce il PNG con lo stesso nome.
+pub fn editable_path(path: str) -> str needs { Disk } {
+    if extension(path) == ".png" { return path.clone() }
+    let png = join_path(parent_of(path), "${file_stem(path)}.png")
+    if file_exists(png) { next_free_path(png) } else { png }
+}
+fn App.ed_autosave(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    if !a.editors[i].sf.modified || a.editors[i].closing != 0 { return }
+    // Mentre si scrive o si trascina si aspetta: il salvataggio chiuderebbe la casella di testo
+    if a.editors[i].saving || a.editors[i].sf.busy() {
+        let _ = Win.set_timer(a.editors[i].h, 1, 1500, 0)
+        return
+    }
+    a.ed_save(i, false)
+}
+fn App.ed_save(mut a: App, i: u64, ask: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.editors[i].saving { return }
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    a.editors[i].saving = true
+    a.editors[i].version = a.editors[i].sf.changes
+    let img = a.editors[i].sf.render(mut a.cache)
+    let project = !a.editors[i].sf.items.is_empty()
+    let title = if a.editors[i].title == t("editor.untitled") { "" } else { a.editors[i].title.clone() }
+    let s = Saving { id: 0, who: 0 - a.editors[i].id, img, project, step: a.editors[i].sf.step_start, png: true }
+    if project {
+        s.background = a.editors[i].sf.image.dup()
+        s.items = dup_items(a.editors[i].sf.items)
+    }
+    if ask {
+        s.name = if a.editors[i].path.is_empty() { sanitize(a.editors[i].title) } else { file_name(a.editors[i].path) }
+        a.save_as(move s)
+    } else if !a.editors[i].path.is_empty() {
+        s.path = editable_path(a.editors[i].path)
+        a.write(move s)
+    } else {
+        let now = SystemTime {}
+        Win.local_time(mut now)
+        s.name = a.capture_name(title, "", now, img.w(), img.ht())
+        a.save_to_folder(move s)
+    }
+    a.ed_sync(i)
+}
+/// Un salvataggio dell'editor è finito (`path` vuoto: annullato o fallito).
+pub fn App.ed_saved(mut a: App, id: i64, path: str) needs { Win, Gp, Com, Disk, Sys } {
+    let i = a.editor(id) ?? return
+    a.editors[i].saving = false
+    if !path.is_empty() {
+        a.editors[i].path = path.clone()
+        // Una modifica fatta durante il salvataggio resta da salvare
+        if a.editors[i].sf.changes == a.editors[i].version { a.editors[i].sf.modified = false } else { let _ = Win.set_timer(a.editors[i].h, 1, 1500, 0) }
+        a.ed_say(i, tf("editor.savedIn", [path.clone()]), path)
+    }
+    if a.editors[i].closing != 0 { a.ed_finish_close(i, path.is_empty()) }
+}
+pub fn App.ed_close(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    a.ed_text_box(i)
+    if a.editors[i].sf.modified && !a.editors[i].discard { a.ed_save_close(i, false) } else { a.ed_destroy(i) }
+}
+/// Salva e chiude; con `copy` mette l'immagine negli appunti dopo il salvataggio, che con "copia il percorso" li sovrascriverebbe.
+fn App.ed_save_close(mut a: App, i: u64, copy: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.editors[i].closing != 0 { return }
+    a.editors[i].closing = if copy { 2 } else { 1 }
+    let _ = Win.kill_timer(a.editors[i].h, 1)
+    if a.editors[i].saving { return }
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    if a.editors[i].sf.modified { a.ed_save(i, false) } else { a.ed_finish_close(i, false) }
+}
+fn App.ed_finish_close(mut a: App, i: u64, failed: bool) needs { Win, Gp, Com, Disk, Sys } {
+    // Una modifica arrivata durante il salvataggio: si salva di nuovo prima di chiudere
+    if !failed && a.editors[i].sf.modified { return a.ed_save(i, false) }
+    if a.editors[i].closing == 2 && !a.ed_copy(i) {
+        // Senza copia la finestra resta aperta: chiudendo si perderebbe ciò che si voleva incollare
+        a.editors[i].closing = 0
+        return
+    }
+    if failed {
+        a.ask(R_ED_UNSAVED, a.editors[i].id, a.editors[i].h, tf("editor.closeUnsaved", [a.editors[i].title.clone()]), 0x34)
+        return
+    }
+    a.ed_destroy(i)
+}
+/// Windows si sta chiudendo: si salva subito, senza altri thread.
+fn App.ed_save_now(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    if !a.editors[i].sf.modified { return }
+    let img = a.editors[i].sf.render(mut a.cache)
+    let path = if a.editors[i].path.is_empty() { next_free_path(join_path(a.cfg.output(), "${sanitize(a.editors[i].title)}.png")) } else { editable_path(a.editors[i].path) }
+    let data = if a.editors[i].sf.items.is_empty() { encode_png(img) } else { encode_project(img, a.editors[i].sf.image, a.editors[i].sf.items, a.editors[i].sf.step_start) }
+    if data is .Some(d) {
+        let _ = make_dirs(parent_of(path))
+        if replace_file(path, d) { a.editors[i].sf.modified = false }
+    }
+    img.free()
+}
+fn App.ed_destroy(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.close_popup()
+    a.close_dialog()
+    a.hint("")
+    a.ed_drop_box(i)
+    for t in 0..TOOL_COUNT { a.cfg.remember_style(t, a.editors[i].sf.styles[t.to_u64()]) }
+    a.cfg.save()
+    let e = move (a.editors.remove(i) ?? return)
+    let _ = Win.set_window_ptr(e.view, -21, 0)
+    let _ = Win.set_window_ptr(e.h, -21, 0)
+    let _ = Win.destroy_window(e.h)
+    e.sf.free()
+    e.ui.free()
+    if e.back.dc != 0 { e.back.free() }
+    a.cache.clear_blurs()
+    let _ = Win.set_timer(a.main, 2, 4000, 0)
+    if a.leaving { a.exit() }
+}
+
+/// I nomi dei font installati (stile normale), in ordine alfabetico.
+fn font_names() -> Vec<str> needs { Win, Gp, Com, Disk, Sys } {
+    let coll: u64 = 0
+    let n: i32 = 0
+    let out: Vec<str> = []
+    if Gp.fonts_installed(mut coll) != 0 || Gp.fonts_count(coll, mut n) != 0 { return out }
+    let list: Vec<u64> = Vec.filled(imax(1, n).to_u64(), 0)
+    let got: i32 = 0
+    let _ = Gp.fonts_list(coll, n, mut list, mut got)
+    for k in 0..got.to_u64() {
+        let ok: i32 = 0
+        let name: Vec<u16> = Vec.filled(32, 0)
+        if Gp.family_has_style(list[k], 0, mut ok) == 0 && ok != 0 && Gp.family_name(list[k], mut name, 0) == 0 { out.push(from_utf16(name)) }
+    }
+    out
+}

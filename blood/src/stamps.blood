@@ -1,0 +1,366 @@
+/// I timbri: disegni vettoriali fatti in codice, emoji a colori e immagini della cartella dell'utente.
+/// Un timbro è il suo codice nelle impostazioni: "v:ok", "e:😀", "f:C:\…\logo.png".
+namespace snap
+
+pub fn stamps_classic() -> Vec<str> { ["v:ok-circle", "v:ok", "v:no-circle", "v:no", "v:question", "v:exclaim", "v:warning", "v:info", "v:forbidden", "v:star", "v:bug", "v:new"] }
+pub fn stamps_arrows() -> Vec<str> { ["v:arrow-l-g", "v:arrow-r-g", "v:arrow-u-g", "v:arrow-d-g", "v:arrow-l-r", "v:arrow-r-r", "v:arrow-u-r", "v:arrow-d-r"] }
+pub fn stamps_mouse() -> Vec<str> { ["v:cursor", "v:cursor-click", "v:cursor-ripple", "v:hand", "v:hand-click", "v:mouse", "v:mouse-left", "v:mouse-right", "v:mouse-wheel", "v:label-click", "v:label-double", "v:label-left", "v:label-right", "v:label-drag"] }
+pub fn stamps_texts() -> Vec<str> { ["v:text-approved", "v:text-rejected", "v:text-draft", "v:text-confidential", "v:text-urgent", "v:text-done", "v:text-true", "v:text-false"] }
+pub fn stamps_positive() -> Vec<str> { ["e:👍", "e:❤️", "e:😆", "e:😊", "e:😍", "e:😂", "e:😅", "e:✌️", "e:😎", "e:🙂", "e:😀", "e:🎉"] }
+pub fn stamps_negative() -> Vec<str> { ["e:👎", "e:💔", "e:🤢", "e:😲", "e:🥺", "e:😡", "e:💩", "e:😭", "e:☹️", "e:😟"] }
+pub fn stamps_symbols() -> Vec<str> { ["e:✅", "e:❌", "e:⚠️", "e:⭐", "e:🔥", "e:💡", "e:📌", "e:🎯", "e:👉", "e:👈", "e:👆", "e:👇", "e:⏱️", "e:🔒"] }
+
+const S_GREEN: u32 = 0xFF28AA50
+const S_RED: u32 = 0xFFD72828
+const S_ORANGE: u32 = 0xFFF57814
+const S_BLUE: u32 = 0xFF0073D2
+
+pub fn stamp_valid(s: str) -> bool { s.len() >= 3 && (s.starts_with("v:") || s.starts_with("e:") || s.starts_with("f:")) }
+pub fn stamp_id(s: str) -> str { if s.len() >= 2 { s[2..s.len()].clone() } else { "" } }
+/// I timbri di testo si colorano con il colore della linea.
+pub fn stamp_tintable(s: str) -> bool { s.starts_with("v:text-") }
+pub fn stamp_wide(s: str) -> bool { s.starts_with("v:text-") || s.starts_with("v:label-") }
+fn caption(id: str) -> str needs { Win } { t("stamp.$id") }
+
+pub fn Cache.file_bitmap(mut c: Cache, path: str) -> Option<Bmp> needs { Win, Gp, Com, Disk } {
+    let key = "f:${std.text.ascii_lower_str(path)}"
+    if c.picture(key) is .Some(b) { return if b.ok() { .Some(b) } else { .None } }
+    let b = load_image_file(path) ?? Bmp {}
+    c.pictures.push(PictureEntry { key, img: b })
+    if b.ok() { .Some(b) } else { .None }
+}
+
+/// Larghezza diviso altezza del timbro.
+pub fn stamp_ratio(s: str, mut c: Cache) -> f32 needs { Win, Gp, Com, Disk } {
+    if s.starts_with("f:") {
+        let .Some(b) = c.file_bitmap(stamp_id(s)) else { return 1.0 }
+        return b.w().to_f32() / imax(1, b.ht()).to_f32()
+    }
+    if !stamp_wide(s) { return 1.0 }
+    let b = Bmp.new(1, 1)
+    let g = Gfx.of(b)
+    let f = Font.new("Segoe UI", 40.0, true, false)
+    let text = g.measure(caption(stamp_id(s)), f, 0.0).x / 40.0
+    f.free()
+    g.free()
+    b.free()
+    if s.starts_with("v:label-") { text * 0.33 + 1.0 } else { text * 0.434 + 0.5 }
+}
+/// La dimensione iniziale di un timbro, con il fattore scelto nel selettore.
+pub fn stamp_size(s: str, scale: f32, mut c: Cache) -> PointF needs { Win, Gp, Com, Disk } {
+    if s.starts_with("f:") {
+        if c.file_bitmap(stamp_id(s)) is .Some(b) {
+            let w = b.w().to_f32()
+            let h = b.ht().to_f32()
+            let fit = fmin(1.0, 160.0 * scale / fmax(w, h))
+            return pt(w * fit, h * fit)
+        }
+    }
+    let h = (if stamp_wide(s) { 44.0 } else { 56.0 }) * scale
+    pt(h * stamp_ratio(s, mut c), h)
+}
+
+pub fn draw_stamp(g: Gfx, s: str, r: RectF, tint: u32, zoom: f32, mut c: Cache) needs { Win, Gp, Com, Disk } {
+    if r.w < 1.0 || r.h < 1.0 { return }
+    let st = g.save()
+    g.smooth(true)
+    g.hint(HINT_AA_GRID)
+    g.interp(INTERP_BICUBIC)
+    g.pixel(PIXEL_HALF)
+    let id = stamp_id(s)
+    if s.starts_with("e:") {
+        if c.emoji_bitmap(id, fmax(r.w, r.h) * fmax(1.0, zoom)) is .Some(b) { g.image(b, r) } else { centered_line(g, id, "Segoe UI Emoji", false, r, BLACK, 0.74) }
+    } else if s.starts_with("f:") {
+        if c.file_bitmap(id) is .Some(b) { g.image(b, r) } else { missing(g, r) }
+    } else if s.starts_with("v:text-") { text_stamp(g, caption(id), r, tint) } else if s.starts_with("v:label-") { mouse_label(g, caption(id), r, id == "label-drag") } else {
+        // I disegni quadrati sono descritti su una griglia 100×100
+        let side = fmin(r.w, r.h)
+        g.shift(r.x + (r.w - side) / 2.0, r.y + (r.h - side) / 2.0)
+        g.zoom(side / 100.0)
+        vector_stamp(g, id)
+    }
+    g.restore(st)
+}
+
+fn missing(g: Gfx, r: RectF) needs { Gp } {
+    let p = Pen.new(rgb(128, 128, 128), 2.0)
+    p.dashed()
+    g.box(p, r)
+    g.line(p, pt(r.x, r.y), pt(r.right(), r.bottom()))
+    g.line(p, pt(r.right(), r.y), pt(r.x, r.bottom()))
+    p.free()
+}
+fn centered_line(g: Gfx, s: str, face: str, bold: bool, area: RectF, color: u32, scale: f32) needs { Win, Gp, Com, Disk } {
+    let f = Font.new(face, fmax(2.0, area.h * scale), bold, false)
+    let fmt = text_format_flags(1, 1, 0x1000)
+    g.text(s, f, color, area, fmt)
+    free_format(fmt)
+    f.free()
+}
+fn full_disc(g: Gfx, c: u32) needs { Gp } { g.disc(c, rf(4.0, 4.0, 92.0, 92.0)) }
+fn round_line(g: Gfx, c: u32, w: f32, p: [PointF]) needs { Gp } {
+    let pen = Pen.round(c, w)
+    pen.caps()
+    g.lines(pen, p)
+    pen.free()
+}
+/// Poligono pieno con un contorno a giunzioni tonde.
+fn solid_shape(g: Gfx, p: [PointF], fill: u32, edge: u32, w: f32) needs { Gp } {
+    let q = Path.new()
+    q.polygon(p)
+    g.fill_path(fill, q)
+    if w > 0.0 {
+        let pen = Pen.round(edge, w)
+        g.stroke(pen, q)
+        pen.free()
+    }
+    q.free()
+}
+fn star_points(n: i32, outer: f32, inner: f32, cy: f32, start: f32) -> Vec<PointF> {
+    let out: Vec<PointF> = []
+    for i in 0..n {
+        let r = if i % 2 == 0 { outer } else { inner }
+        out.push(on_circle(pt(50.0, cy), r, start + i.to_f32() * std.f32.PI * 2.0 / n.to_f32()))
+    }
+    out
+}
+fn vector_stamp(g: Gfx, id: str) needs { Win, Gp, Com, Disk } {
+    if id.starts_with("arrow-") && id.len() == 9 {
+        block_arrow(g, id.byte(6), id.ends_with("g"))
+        return
+    }
+    match id {
+        "ok-circle" => {
+            full_disc(g, S_GREEN)
+            round_line(g, WHITE, 12.0, [pt(28.0, 52.0), pt(44.0, 68.0), pt(73.0, 35.0)])
+        }
+        "ok" => {
+            round_line(g, rgb(30, 110, 50), 22.0, [pt(14.0, 54.0), pt(40.0, 80.0), pt(88.0, 24.0)])
+            round_line(g, S_GREEN, 15.0, [pt(14.0, 54.0), pt(40.0, 80.0), pt(88.0, 24.0)])
+        }
+        "no-circle" => {
+            full_disc(g, S_RED)
+            round_line(g, WHITE, 12.0, [pt(33.0, 33.0), pt(67.0, 67.0)])
+            round_line(g, WHITE, 12.0, [pt(67.0, 33.0), pt(33.0, 67.0)])
+        }
+        "no" => {
+            round_line(g, rgb(150, 20, 20), 24.0, [pt(20.0, 20.0), pt(80.0, 80.0)])
+            round_line(g, rgb(150, 20, 20), 24.0, [pt(80.0, 20.0), pt(20.0, 80.0)])
+            round_line(g, S_RED, 17.0, [pt(20.0, 20.0), pt(80.0, 80.0)])
+            round_line(g, S_RED, 17.0, [pt(80.0, 20.0), pt(20.0, 80.0)])
+        }
+        "question" => {
+            let p = Path.rounded(rf(8.0, 8.0, 84.0, 68.0), 14.0)
+            p.polygon([pt(26.0, 70.0), pt(22.0, 94.0), pt(46.0, 70.0)])
+            p.winding()
+            g.fill_path(WHITE, p)
+            let pen = Pen.new(rgb(90, 90, 90), 4.0)
+            g.stroke(pen, p)
+            pen.free()
+            p.free()
+            centered_line(g, "?", "Segoe UI", true, rf(8.0, 6.0, 84.0, 70.0), rgb(60, 60, 60), 0.75)
+        }
+        "exclaim" => {
+            full_disc(g, S_RED)
+            round_line(g, WHITE, 12.0, [pt(50.0, 22.0), pt(50.0, 56.0)])
+            g.disc(WHITE, rf(43.0, 66.0, 14.0, 14.0))
+        }
+        "warning" => {
+            solid_shape(g, [pt(50.0, 8.0), pt(95.0, 88.0), pt(5.0, 88.0)], rgb(250, 195, 20), rgb(250, 195, 20), 10.0)
+            round_line(g, rgb(40, 40, 40), 10.0, [pt(50.0, 36.0), pt(50.0, 62.0)])
+            g.disc(BLACK, rf(44.5, 70.0, 11.0, 11.0))
+        }
+        "info" => {
+            full_disc(g, S_BLUE)
+            round_line(g, WHITE, 11.0, [pt(50.0, 45.0), pt(50.0, 76.0)])
+            g.disc(WHITE, rf(43.0, 20.0, 14.0, 14.0))
+        }
+        "forbidden" => {
+            g.disc(WHITE, rf(8.0, 8.0, 84.0, 84.0))
+            let pen = Pen.new(S_RED, 13.0)
+            g.ring(pen, rf(10.0, 10.0, 80.0, 80.0))
+            g.line(pen, pt(22.0, 22.0), pt(78.0, 78.0))
+            pen.free()
+        }
+        "star" => { solid_shape(g, star_points(10, 46.0, 19.0, 53.0, -std.f32.PI / 2.0), rgb(255, 205, 30), rgb(230, 140, 0), 4.0) }
+        "bug" => { bug(g) }
+        "new" => {
+            solid_shape(g, star_points(32, 48.0, 40.0, 50.0, 0.0), S_ORANGE, 0, 0.0)
+            centered_line(g, "NEW", "Segoe UI", true, rf(0.0, 0.0, 100.0, 100.0), WHITE, 0.27)
+        }
+        "cursor" => { cursor_shape(g, 0.0, 0.0, 1.0) }
+        "cursor-click" => {
+            rays(g, 30.0, 22.0)
+            cursor_shape(g, 12.0, 12.0, 0.88)
+        }
+        "cursor-ripple" => {
+            let a = Pen.new(with_alpha(200, S_BLUE), 5.0)
+            g.ring(a, rf(8.0, 4.0, 44.0, 44.0))
+            a.free()
+            let b = Pen.new(with_alpha(110, S_BLUE), 5.0)
+            g.ring(b, rf(-4.0, -8.0, 68.0, 68.0))
+            b.free()
+            cursor_shape(g, 12.0, 10.0, 0.88)
+        }
+        "hand" => { hand(g, 0.0) }
+        "hand-click" => {
+            rays(g, 47.0, 12.0)
+            hand(g, 8.0)
+        }
+        "mouse" | "mouse-left" | "mouse-right" | "mouse-wheel" => { mouse_shape(g, id) }
+        _ => { missing(g, rf(0.0, 0.0, 100.0, 100.0)) }
+    }
+}
+fn block_arrow(g: Gfx, dir: u8, green: bool) needs { Gp } {
+    let st = g.save()
+    g.shift(50.0, 50.0)
+    g.turn(match dir { 108 => 180.0, 117 => -90.0, 100 => 90.0, _ => 0.0 })
+    g.shift(-50.0, -50.0)
+    let p: [PointF; 7] = [pt(6.0, 36.0), pt(54.0, 36.0), pt(54.0, 12.0), pt(94.0, 50.0), pt(54.0, 88.0), pt(54.0, 64.0), pt(6.0, 64.0)]
+    // Bordo: ControlPaint.Dark(colore, 0.1) dell'originale, calcolato una volta per tutte
+    if green { solid_shape(g, p, S_GREEN, rgb(24, 103, 48), 3.0) } else { solid_shape(g, p, S_RED, rgb(130, 23, 23), 3.0) }
+    g.restore(st)
+}
+fn bug(g: Gfx) needs { Gp } {
+    let legs = Pen.new(rgb(40, 40, 40), 5.0)
+    legs.caps()
+    let rows: [f32; 3] = [44.0, 60.0, 76.0]
+    for y in rows {
+        g.line(legs, pt(30.0, y), pt(12.0, y - 8.0))
+        g.line(legs, pt(70.0, y), pt(88.0, y - 8.0))
+    }
+    g.line(legs, pt(42.0, 22.0), pt(34.0, 8.0))
+    g.line(legs, pt(58.0, 22.0), pt(66.0, 8.0))
+    legs.free()
+    g.disc(S_RED, rf(24.0, 30.0, 52.0, 62.0))
+    g.disc(BLACK, rf(36.0, 14.0, 28.0, 24.0))
+    let split = Pen.new(rgb(40, 40, 40), 4.0)
+    g.line(split, pt(50.0, 38.0), pt(50.0, 90.0))
+    split.free()
+    let dots: [PointF; 4] = [pt(34.0, 50.0), pt(56.0, 52.0), pt(36.0, 70.0), pt(56.0, 72.0)]
+    for d in dots { g.disc(BLACK, rf(d.x, d.y, 9.0, 9.0)) }
+}
+/// Il puntatore a freccia classico, con la punta in (x, y).
+fn cursor_shape(g: Gfx, x: f32, y: f32, z: f32) needs { Gp } {
+    let shape: [PointF; 7] = [pt(30.0, 8.0), pt(30.0, 82.0), pt(47.0, 66.0), pt(59.0, 93.0), pt(72.0, 87.0), pt(60.0, 61.0), pt(82.0, 61.0)]
+    for i in 0..7u64 { shape[i] = pt(x + (shape[i].x - 30.0) * z + 30.0, y + (shape[i].y - 8.0) * z + 8.0) }
+    let p = Path.new()
+    p.polygon(shape)
+    let pen = Pen.round(BLACK, 5.0)
+    g.stroke(pen, p)
+    pen.free()
+    g.fill_path(WHITE, p)
+    p.free()
+}
+fn rays(g: Gfx, x: f32, y: f32) needs { Gp } {
+    let pen = Pen.new(S_ORANGE, 6.0)
+    pen.caps()
+    g.line(pen, pt(x - 4.0, y - 8.0), pt(x - 10.0, y - 20.0))
+    g.line(pen, pt(x - 10.0, y + 2.0), pt(x - 24.0, y - 2.0))
+    g.line(pen, pt(x + 6.0, y - 8.0), pt(x + 12.0, y - 20.0))
+    pen.free()
+}
+/// La mano che indica: prima tutti i contorni, poi i riempimenti, così restano solo i bordi esterni.
+fn hand(g: Gfx, dy: f32) needs { Gp } {
+    let parts: [RectF; 6] = [
+        rf(40.0, 8.0 + dy, 15.0, 52.0), rf(54.0, 38.0 + dy, 14.0, 30.0), rf(66.0, 42.0 + dy, 13.0, 28.0),
+        rf(77.0, 47.0 + dy, 12.0, 26.0), rf(28.0, 50.0 + dy, 14.0, 24.0), rf(32.0, 52.0 + dy, 56.0, 42.0),
+    ]
+    let pen = Pen.new(BLACK, 9.0)
+    for r in parts {
+        let p = Path.rounded(r, 7.0)
+        g.stroke(pen, p)
+        p.free()
+    }
+    pen.free()
+    for r in parts {
+        let p = Path.rounded(r, 7.0)
+        g.fill_path(WHITE, p)
+        p.free()
+    }
+}
+fn mouse_shape(g: Gfx, id: str) needs { Gp } {
+    let p = Path.rounded(rf(26.0, 8.0, 48.0, 84.0), 24.0)
+    g.fill_path(WHITE, p)
+    let st = g.save()
+    g.clip_path(p)
+    if id == "mouse-left" { g.fill_f(S_BLUE, rf(26.0, 8.0, 24.0, 34.0)) }
+    if id == "mouse-right" { g.fill_f(S_BLUE, rf(50.0, 8.0, 24.0, 34.0)) }
+    g.restore(st)
+    let pen = Pen.new(rgb(70, 70, 70), 4.0)
+    g.stroke(pen, p)
+    g.line(pen, pt(26.0, 42.0), pt(74.0, 42.0))
+    g.line(pen, pt(50.0, 8.0), pt(50.0, 42.0))
+    let wheel = Path.rounded(rf(45.0, 16.0, 10.0, 18.0), 5.0)
+    g.fill_path(if id == "mouse-wheel" { S_BLUE } else { WHITE }, wheel)
+    g.stroke(pen, wheel)
+    wheel.free()
+    pen.free()
+    p.free()
+}
+/// Timbro di testo: cornice doppia e lettere maiuscole nel colore scelto.
+fn text_stamp(g: Gfx, s: str, r: RectF, color: u32) needs { Win, Gp, Com, Disk } {
+    let h = r.h
+    let ink = with_alpha(std.num.min(230, alpha_of(color)), color)
+    let inner = r.inflate(-h * 0.15, -h * 0.15)
+    let outer_path = Path.rounded(r.inflate(-h * 0.05, -h * 0.05), h * 0.12)
+    let a = Pen.new(ink, fmax(1.0, h * 0.07))
+    g.stroke(a, outer_path)
+    a.free()
+    outer_path.free()
+    let inner_path = Path.rounded(inner, h * 0.07)
+    let b = Pen.new(ink, fmax(1.0, h * 0.03))
+    g.stroke(b, inner_path)
+    b.free()
+    inner_path.free()
+    centered_line(g, s, "Segoe UI", true, inner, ink, 0.62)
+}
+/// Etichetta blu con il testo e un puntatore in alto a sinistra.
+fn mouse_label(g: Gfx, s: str, r: RectF, drag: bool) needs { Win, Gp, Com, Disk } {
+    let h = r.h
+    let pill = rf(r.x + h * 0.32, r.y + h * 0.3, r.w - h * 0.34, h * 0.66)
+    let p = Path.rounded(pill, pill.h / 2.0)
+    g.fill_path(S_BLUE, p)
+    let pen = Pen.new(WHITE, fmax(1.0, h * 0.04))
+    g.stroke(pen, p)
+    pen.free()
+    p.free()
+    centered_line(g, s, "Segoe UI", true, rf(pill.x + pill.h * 0.5, pill.y, pill.w - pill.h * 0.7, pill.h), WHITE, 0.5)
+    let st = g.save()
+    g.shift(r.x, r.y)
+    g.zoom(h / 100.0 * 0.62)
+    if drag {
+        let dots = Pen.new(with_alpha(160, S_BLUE), 4.0)
+        let _ = Gp.pen_dash(dots.h, 2)
+        g.line(dots, pt(0.0, 0.0), pt(26.0, 6.0))
+        dots.free()
+    }
+    cursor_shape(g, 0.0, 0.0, 0.9)
+    g.restore(st)
+}
+
+test "every stamp draws" {
+    provide { std.Unsafe, Win, Gp, Com, Disk } {
+        assert gdiplus_start()
+        let c = Cache {}
+        let all: Vec<str> = []
+        for v in stamps_classic() { all.push(v.clone()) }
+        for v in stamps_arrows() { all.push(v.clone()) }
+        for v in stamps_mouse() { all.push(v.clone()) }
+        for v in stamps_texts() { all.push(v.clone()) }
+        for v in stamps_symbols() { all.push(v.clone()) }
+        for s in all {
+            assert stamp_valid(s)
+            let b = Bmp.new(120, 60)
+            let g = Gfx.of(b)
+            draw_stamp(g, s, rf(2.0, 2.0, 116.0, 56.0), RED, 1.0, mut c)
+            g.free()
+            let n: u64 = 0
+            for p in b.pixels() { if alpha_of(p) > 0 { n += 1 } }
+            if n < 100 { dbg(s.clone()) }
+            assert n >= 100
+            b.free()
+        }
+        assert stamp_ratio("v:text-approved", mut c) > 2.0
+    }
+}

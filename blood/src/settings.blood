@@ -1,0 +1,196 @@
+/// Tutte le impostazioni, in un solo file JSON con gli stessi nomi di SnapEight.
+namespace snap
+
+
+@derive(std.Json) @std.Json(rename_all: "PascalCase")
+pub struct Settings {
+    language: str = "it", asked_print_screen_key: bool = false,
+    /// None | OpenFolder | Region | Settings
+    tray_double_click: str = "None",
+    /// System | Light | Dark
+    theme: str = "System",
+    hotkey_region: str = "PrintScreen", hotkey_window: str = "Alt+PrintScreen", hotkey_full_screen: str = "Ctrl+PrintScreen",
+    hotkey_last_region: str = "Shift+PrintScreen", hotkey_ocr: str = "Ctrl+Shift+PrintScreen", hotkey_scroll: str = "",
+    capture_mouse_pointer: bool = false, capture_delay_ms: i32 = 0, play_camera_sound: bool = false, show_magnifier: bool = true,
+    scroll_max_height: i32 = 30000,
+    /// UnderMouse | All
+    full_screen_mode: str = "UnderMouse",
+    window_hotkey_interactive: bool = false,
+    title_cleanup_patterns: Vec<str> = [" [-–—] Google Chrome$", " [-–—] Microsoft\u{200B}? ?Edge$", " [-–—] Mozilla Firefox$"],
+    last_region: Option<Vec<i32>> = .None,
+    /// Picker | Editor | File | SaveAs | Clipboard | Ocr
+    destinations: Vec<str> = ["File", "Clipboard"],
+    output_folder: str = "", file_name_template: str = "{yyyy}-{MM}-{dd}_{HH}{mm}{ss}_{title}", format: str = "png", jpeg_quality: i32 = 80,
+    /// Number | Overwrite | Ask
+    file_exists: str = "Number",
+    copy_path_to_clipboard: bool = false, counter: i32 = 1, auto_delete_days: i32 = 30, auto_delete_asked: bool = false,
+    ocr_language: str = "", ocr_enhanced: bool = false,
+    editor_fit_window_to_image: bool = true,
+    tool_defaults: std.Map<str, std.Map<str, str>> = std.Map.new(), tool_presets: std.Map<str, Vec<std.Map<str, str>>> = std.Map.new(),
+    recent_colors: Vec<str> = [], stamp_scale: i32 = 100, recent_stamps: Vec<str> = [],
+    check_for_updates: bool = true, last_update_check: str = "", store_migration_asked: bool = false, defaults_version: i32 = 0,
+}
+const DEFAULTS_VERSION: i32 = 3
+const APP_KEY: str = "Software\\SnapBlood"
+
+/// Le impostazioni col loro file.
+pub struct Config {
+    s: Settings = Settings {}, path: str = "", portable: bool = false,
+    /// Cartella di rete di un settings.json portable non scelta su questo PC: si usa quella predefinita.
+    blocked: bool = false,
+    /// Le catture della vecchia cartella predefinita vanno spostate nella nuova.
+    move_old: bool = false,
+}
+
+pub fn pairs_to_map(p: [Pair]) -> std.Map<str, str> {
+    let m: std.Map<str, str> = std.Map.new()
+    for x in p { m.insert(x.key.clone(), x.value.clone()) }
+    m
+}
+pub fn map_to_pairs(m: std.Map<str, str>) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for e in m.entries() { out.push(Pair { key: e.0.clone(), value: e.1.clone() }) }
+    out
+}
+
+pub fn default_output_folder() -> str needs { Disk } { join_path(known_folder(0x27), "SnapBlood") }
+pub fn Config.output(c: Config) -> str needs { Win, Disk } {
+    if c.blocked || c.s.output_folder.trim().is_empty() { default_output_folder() } else { expand_env(c.s.output_folder) }
+}
+pub fn Config.stamps_folder(c: Config) -> str { join_path(parent_of(c.path), "Stamps") }
+
+/// Vero per \\server\…, percorsi di dispositivo e unità di rete.
+pub fn is_network_path(path: str) -> bool needs { Win, Disk } {
+    if path.trim().is_empty() { return false }
+    let p = expand_env(path.trim().clone())
+    // \\?\C:\… è un percorso locale lungo
+    if p.starts_with("\\\\?\\") && p.len() > 6 && is_ascii_letter(p.byte(4)) && p.byte(5) == 58 { p = p[4..p.len()].clone() }
+    if p.starts_with("\\\\") || p.starts_with("//") { return true }
+    let full = full_path(p)
+    full.len() >= 3 && Disk.drive_type(wide(full[0..3].clone())) == 4
+}
+/// L'utente ha scelto la cartella: se è di rete diventa fidata su questo PC.
+pub fn Config.set_output(mut c: Config, folder: str) needs { Win, Disk, Sys } {
+    c.s.output_folder = folder.clone()
+    c.blocked = false
+    if is_network_path(folder) { let _ = reg_set_text(APP_KEY, "TrustedOutputFolder", folder) }
+}
+pub fn Config.set_auto_delete(mut c: Config, days: i32) needs { Sys } {
+    c.s.auto_delete_days = iclamp(days, 0, 3650)
+    c.s.auto_delete_asked = true
+    if !c.portable { let _ = reg_set_dword(APP_KEY, "AutoDeleteConfigured", 1) }
+}
+
+pub fn load_config() -> Config needs { Win, Disk, Sys } {
+    let beside = join_path(parent_of(exe_path()), "settings.json")
+    let portable = !is_store() && file_exists(beside)
+    let path = if portable { beside } else { join_path(join_path(known_folder(0x1a), "SnapBlood"), "settings.json") }
+    let c = load_from(path, portable, reg_text(APP_KEY, "TrustedOutputFolder") ?? "")
+    if !portable && !is_store() {
+        // La scelta della pagina dell'installer si prende una volta e si cancella
+        if reg_dword(APP_KEY, "SetupAutoDeleteDays") is .Some(days) {
+            reg_remove(APP_KEY, "SetupAutoDeleteDays")
+            log_info("Pulizia automatica scelta nell'installer: $days giorni")
+            c.set_auto_delete(days)
+            c.save()
+        }
+    }
+    c
+}
+pub fn load_from(path: str, portable: bool, trusted: str) -> Config needs { Win, Disk } {
+    let s = Settings { defaults_version: DEFAULTS_VERSION }
+    if read_text(path) is .Some(text) {
+        if !text.trim().is_empty() {
+            let r = try std.json.decode<Settings>(text)
+            match r {
+                .Ok(v) => { s = v.clone() }
+                .Err(e) => log_error("Impostazioni illeggibili, uso i valori predefiniti: $path (${e.format()})"),
+            }
+        }
+    }
+    let c = Config { s, path: path.clone(), portable }
+    if portable && is_network_path(c.s.output_folder) && lower(trusted.trim().clone()) != lower(c.s.output_folder.trim().clone()) {
+        c.blocked = true
+        log_warn("Cartella catture di rete nel settings.json portable ignorata (non scelta su questo PC): ${c.s.output_folder}")
+    }
+    c.s.jpeg_quality = iclamp(c.s.jpeg_quality, 1, 100)
+    c.s.stamp_scale = iclamp(c.s.stamp_scale, 50, 300)
+    c.s.auto_delete_days = iclamp(c.s.auto_delete_days, 0, 3650)
+    if c.s.destinations.is_empty() { c.s.destinations = ["File", "Clipboard"] }
+    if c.migrate() { c.save() }
+    c
+}
+fn Config.migrate(mut c: Config) -> bool {
+    let v = c.s.defaults_version
+    if v >= DEFAULTS_VERSION { return false }
+    if v < 1 {
+        if c.s.destinations.len() == 1 && lower(c.s.destinations[0]) == "picker" { c.s.destinations = ["File", "Clipboard"] }
+        c.s.capture_mouse_pointer = false
+    }
+    if v < 2 && c.s.output_folder.trim().is_empty() && !c.portable { c.move_old = true }
+    if v < 3 && c.s.tray_double_click == "OpenFolder" { c.s.tray_double_click = "None" }
+    c.s.defaults_version = DEFAULTS_VERSION
+    true
+}
+pub fn Config.save(c: Config) needs { Win, Disk } {
+    let raw = std.json.encode<Settings>(c.s)
+    let text = std.json.format_pretty(raw) ?? raw.clone()
+    let _ = make_dirs(parent_of(c.path))
+    if !replace_file(c.path, std.bytes.of_str(text)) { log_error("Salvataggio impostazioni fallito: ${c.path}") }
+}
+
+/// Lo stile di partenza di uno strumento: quello ricordato, o quello di fabbrica.
+pub fn Config.tool_style(c: Config, tool: i32) -> Style {
+    let m = c.s.tool_defaults.get(tool_name(tool)) ?? return default_style(tool)
+    style_from(tool, map_to_pairs(m))
+}
+pub fn Config.remember_style(mut c: Config, tool: i32, st: Style) { c.s.tool_defaults.insert(tool_name(tool), pairs_to_map(st.pairs())) }
+pub fn Config.presets(c: Config, tool: i32) -> Vec<Style> {
+    let l = c.s.tool_presets.get(tool_name(tool)) ?? return default_presets(tool)
+    let out: Vec<Style> = []
+    for m in l { out.push(style_from(tool, map_to_pairs(m))) }
+    out
+}
+pub fn Config.set_presets(mut c: Config, tool: i32, list: [Style]) {
+    let l: Vec<std.Map<str, str>> = []
+    for s in list { l.push(pairs_to_map(s.pairs())) }
+    c.s.tool_presets.insert(tool_name(tool), move l)
+}
+
+fn test_settings_path() -> str needs { Disk } { join_path(temp_folder(), "snapblood-test-settings.json") }
+test "settings survive a save and use the same names" {
+    provide { Win, Disk } {
+        let p = test_settings_path()
+        let c = Config { path: p.clone() }
+        c.s.defaults_version = 3
+        c.s.jpeg_quality = 55
+        c.s.last_region = .Some([1, 2, 3, 4])
+        let st = default_style(T_ARROW)
+        st.thickness = 9
+        c.remember_style(T_ARROW, st)
+        c.set_presets(T_RECT, [st])
+        c.save()
+        let text = read_text(p) ?? ""
+        assert text.contains("\"HotkeyFullScreen\": \"Ctrl+PrintScreen\"") && text.contains("\"JpegQuality\": 55")
+        assert text.contains("\"CaptureDelayMs\"") && text.contains("\"OcrEnhanced\"") && text.contains("\"ToolDefaults\"")
+        let d = load_from(p, false, "")
+        assert d.s.jpeg_quality == 55 && d.tool_style(T_ARROW).thickness == 9 && d.presets(T_RECT).len() == 1
+        assert d.tool_style(T_LINE) == default_style(T_LINE) && d.presets(T_ARROW).len() == 8
+        let _ = delete_file(p)
+    }
+}
+test "old settings migrate once" {
+    provide { Win, Disk } {
+        let p = test_settings_path().replace(".json", "-old.json")
+        assert write_file(p, std.bytes.of_str("{\"Destinations\":[\"Picker\"],\"TrayDoubleClick\":\"OpenFolder\",\"CaptureMousePointer\":true,\"JpegQuality\":900,\"Boh\":1}"))
+        let c = load_from(p, false, "")
+        assert c.s.destinations == ["File", "Clipboard"] && c.s.tray_double_click == "None" && !c.s.capture_mouse_pointer
+        assert c.s.jpeg_quality == 100 && c.move_old && c.s.defaults_version == 3
+        assert !load_from(p, false, "").move_old
+        assert write_file(p, std.bytes.of_str("{ rotto"))
+        assert load_from(p, false, "").s.jpeg_quality == 80
+        assert write_file(p, std.bytes.of_str("{\"OutputFolder\":\"\\\\\\\\server\\\\x\",\"DefaultsVersion\":3}"))
+        assert load_from(p, true, "").blocked && !load_from(p, true, "\\\\SERVER\\x").blocked && !load_from(p, false, "").blocked
+        let _ = delete_file(p)
+    }
+}

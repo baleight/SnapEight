@@ -1,0 +1,279 @@
+/// Strumenti, stili di disegno e stili rapidi di fabbrica.
+/// I valori a scelta sono numeri con accanto l'elenco dei nomi: gli stessi nomi dei file di SnapEight.
+namespace snap
+
+pub const T_SELECT: i32 = 0
+pub const T_RECT: i32 = 1
+pub const T_ELLIPSE: i32 = 2
+pub const T_LINE: i32 = 3
+pub const T_ARROW: i32 = 4
+pub const T_FREEHAND: i32 = 5
+pub const T_TEXT: i32 = 6
+pub const T_BUBBLE: i32 = 7
+pub const T_STEP: i32 = 8
+pub const T_HIGHLIGHT: i32 = 9
+pub const T_OBFUSCATE: i32 = 10
+pub const T_CROP: i32 = 11
+pub const T_IMAGE: i32 = 12
+pub const T_POLYLINE: i32 = 13
+pub const T_MAGNIFIER: i32 = 14
+pub const T_BRACE: i32 = 15
+pub const T_STAMP: i32 = 16
+pub const T_CUTOUT: i32 = 17
+pub const TOOL_COUNT: i32 = 18
+
+pub fn tool_names() -> Vec<str> { ["Select", "Rect", "Ellipse", "Line", "Arrow", "Freehand", "Text", "Bubble", "Step", "Highlight", "Obfuscate", "Crop", "Image", "Polyline", "Magnifier", "Brace", "Stamp", "CutOut"] }
+pub fn align_names() -> Vec<str> { ["Near", "Center", "Far"] }
+pub fn heads_names() -> Vec<str> { ["None", "End", "Start", "Both"] }
+pub fn arrow_names() -> Vec<str> { ["Classic", "Tapered", "Block"] }
+pub fn mode_names() -> Vec<str> { ["Pixelate", "Blur"] }
+pub fn effect_names() -> Vec<str> { ["None", "Outline", "Shadow", "Glow"] }
+pub fn bubble_names() -> Vec<str> { ["Rounded", "Rect", "Ellipse", "Label"] }
+pub fn step_names() -> Vec<str> { ["Circle", "Square", "Pin", "Plain"] }
+pub fn format_names() -> Vec<str> { ["Number", "Letter"] }
+
+pub fn tool_name(t: i32) -> str { tool_names()[iclamp(t, 0, 17).to_u64()].clone() }
+/// La posizione di un nome nell'elenco, o -1.
+pub fn index_of(names: Vec<str>, s: str) -> i32 {
+    for i in 0..names.len() { if names[i] == s { return i.to_i32() } }
+    -1
+}
+
+// Le proprietà che un tipo di oggetto usa: la barra delle proprietà mostra solo queste
+pub const P_LINE: u32 = 1
+pub const P_FILL: u32 = 2
+pub const P_THICKNESS: u32 = 4
+pub const P_SHADOW: u32 = 8
+pub const P_FONT: u32 = 16
+pub const P_ARROW: u32 = 32
+pub const P_OBFUSCATE: u32 = 64
+pub const P_ARROWSHAPE: u32 = 128
+pub const P_CORNER: u32 = 256
+pub const P_EFFECT: u32 = 512
+pub const P_BUBBLE: u32 = 1024
+pub const P_STEP: u32 = 2048
+pub const P_MAGNIFY: u32 = 4096
+
+/// Le proprietà di disegno di un oggetto. Ogni oggetto ha la sua copia.
+@derive(Eq) pub struct Style {
+    line: u32 = 0xFFFF0000, fill: u32 = 0x00FFFFFF, thickness: i32 = 2, shadow: bool = true,
+    font: str = "Segoe UI", size: f32 = 11.0, bold: bool = false, italic: bool = false,
+    halign: i32 = 1, valign: i32 = 1, heads: i32 = 1, arrow: i32 = 0,
+    mode: i32 = 0, pixel: i32 = 5, blur: i32 = 6, corner: i32 = 0,
+    effect: i32 = 0, accent: u32 = 0xFFFFFFFF, bubble: i32 = 0, step: i32 = 0, format: i32 = 0, magnify: i32 = 2,
+}
+/// Dimensione del font in pixel dell'immagine (non dipende dai DPI della bitmap).
+pub fn Style.px(s: Style) -> f32 { s.size * 96.0 / 72.0 }
+pub fn Style.make_font(s: Style) -> Font needs { Gp, Win } { Font.new(s.font, fmax(1.0, s.px()), s.bold, s.italic) }
+
+/// I valori predefiniti di ogni strumento, come nella specifica.
+pub fn default_style(tool: i32) -> Style {
+    match tool {
+        T_FREEHAND => Style { thickness: 3, shadow: false },
+        T_TEXT => Style { thickness: 0, shadow: false, halign: 0, valign: 0 },
+        T_BUBBLE => Style { line: rgb(0, 90, 200), fill: WHITE, shadow: false, bold: true, size: 20.0 },
+        T_STEP => Style { line: WHITE, fill: rgb(170, 0, 0), shadow: false, bold: true },
+        T_HIGHLIGHT => Style { fill: rgb(255, 255, 0), shadow: false },
+        T_OBFUSCATE => Style { shadow: false },
+        T_POLYLINE => Style { thickness: 3 },
+        T_MAGNIFIER => Style { line: rgb(40, 40, 40), thickness: 3 },
+        T_BRACE => Style { thickness: 3, shadow: false },
+        _ => Style {},
+    }
+}
+
+pub const RED: u32 = 0xFFDC141E
+pub const PINK: u32 = 0xFFF0286E
+pub const GREEN: u32 = 0xFF78BE32
+pub const BLUE: u32 = 0xFF00A0E1
+pub const DARK: u32 = 0xBE1E1E1E
+
+/// Gli strumenti che hanno un pannello di stili rapidi.
+pub fn has_presets(tool: i32) -> bool { !(tool == T_SELECT || tool == T_CROP || tool == T_CUTOUT || tool == T_IMAGE || tool == T_STAMP) }
+
+/// Gli stili rapidi proposti la prima volta (e da "Ripristina predefiniti").
+pub fn default_presets(tool: i32) -> Vec<Style> {
+    let out: Vec<Style> = []
+    let colors: [u32; 4] = [RED, PINK, GREEN, BLUE]
+    match tool {
+        T_RECT | T_ELLIPSE => {
+            for c in colors { out.push(Style { line: c, thickness: 3, ..default_style(tool) }) }
+            out.push(Style { line: CLEAR, fill: DARK, thickness: 0, shadow: false, ..default_style(tool) })
+            if tool == T_RECT { out.push(Style { line: RED, thickness: 3, corner: 10, ..default_style(tool) }) }
+        }
+        T_ARROW => {
+            out.push(Style { line: RED, thickness: 3 })
+            out.push(Style { line: PINK, thickness: 4, arrow: 1 })
+            out.push(Style { line: GREEN, thickness: 4, arrow: 1 })
+            out.push(Style { line: BLUE, thickness: 3 })
+            out.push(Style { line: RED, thickness: 2, shadow: false })
+            out.push(Style { line: RED, thickness: 2, heads: 3 })
+            out.push(Style { line: rgb(128, 128, 128), thickness: 2, heads: 0, shadow: false })
+            out.push(Style { line: RED, thickness: 4, arrow: 2 })
+        }
+        T_LINE | T_FREEHAND | T_BRACE => { for c in colors { out.push(Style { line: c, thickness: 3, ..default_style(tool) }) } }
+        T_POLYLINE => {
+            for c in colors { out.push(Style { line: c, thickness: 3, heads: if c == BLUE { 0 } else { 1 }, ..default_style(tool) }) }
+            out.push(Style { line: CLEAR, fill: DARK, thickness: 0, heads: 0, shadow: false, ..default_style(tool) })
+        }
+        T_TEXT => {
+            out.push(Style { line: RED, size: 14.0, bold: true, ..default_style(tool) })
+            out.push(Style { line: PINK, size: 16.0, bold: true, effect: 1, accent: WHITE, ..default_style(tool) })
+            out.push(Style { line: GREEN, size: 16.0, bold: true, effect: 3, accent: rgb(40, 60, 20), ..default_style(tool) })
+            out.push(Style { line: BLUE, size: 16.0, bold: true, effect: 2, ..default_style(tool) })
+            out.push(Style { line: rgb(105, 105, 105), size: 16.0, italic: true, font: "Segoe Print", ..default_style(tool) })
+            out.push(Style { line: WHITE, size: 20.0, bold: true, effect: 1, accent: BLACK, ..default_style(tool) })
+        }
+        T_BUBBLE => {
+            out.push(Style { line: WHITE, fill: RED, thickness: 0, size: 14.0, ..default_style(tool) })
+            out.push(Style { line: rgb(60, 60, 60), fill: WHITE, thickness: 1, size: 14.0, bold: false, shadow: true, ..default_style(tool) })
+            out.push(Style { line: BLUE, fill: WHITE, thickness: 3, size: 14.0, ..default_style(tool) })
+            out.push(Style { line: WHITE, fill: GREEN, thickness: 0, size: 14.0, italic: true, bubble: 2, ..default_style(tool) })
+            out.push(Style { line: WHITE, fill: PINK, thickness: 0, size: 14.0, bubble: 3, ..default_style(tool) })
+            out.push(Style { line: WHITE, fill: rgb(0, 100, 180), thickness: 0, size: 14.0, bubble: 3, shadow: true, ..default_style(tool) })
+        }
+        T_STEP => {
+            out.push(Style { fill: RED, ..default_style(tool) })
+            out.push(Style { fill: PINK, ..default_style(tool) })
+            out.push(Style { fill: GREEN, step: 1, ..default_style(tool) })
+            out.push(Style { fill: rgb(0, 120, 190), step: 2, format: 1, ..default_style(tool) })
+            out.push(Style { fill: rgb(45, 45, 45), line: rgb(255, 140, 30), ..default_style(tool) })
+            out.push(Style { fill: RED, line: WHITE, step: 3, ..default_style(tool) })
+        }
+        T_HIGHLIGHT => {
+            let fills: [u32; 4] = [rgb(255, 255, 0), rgb(255, 120, 170), rgb(150, 230, 90), rgb(120, 220, 255)]
+            for c in fills { out.push(Style { fill: c, ..default_style(tool) }) }
+        }
+        T_OBFUSCATE => {
+            out.push(Style { pixel: 5, ..default_style(tool) })
+            out.push(Style { pixel: 12, ..default_style(tool) })
+            out.push(Style { mode: 1, blur: 4, ..default_style(tool) })
+            out.push(Style { mode: 1, blur: 12, ..default_style(tool) })
+        }
+        T_MAGNIFIER => {
+            out.push(Style { line: rgb(40, 40, 40), magnify: 2, ..default_style(tool) })
+            out.push(Style { line: PINK, magnify: 2, ..default_style(tool) })
+            out.push(Style { line: GREEN, magnify: 3, ..default_style(tool) })
+            out.push(Style { line: BLUE, magnify: 4, ..default_style(tool) })
+        }
+        _ => {}
+    }
+    out
+}
+
+// ---- salvataggio (impostazioni e PNG modificabili) ------------------------------------------
+
+/// Coppie nome e valore nell'ordine in cui si scrivono.
+pub struct Pair { key: str, value: str }
+pub fn lookup(pairs: [Pair], key: str) -> Option<str> {
+    for p in pairs { if p.key == key { return .Some(p.value.clone()) } }
+    .None
+}
+fn flag(b: bool) -> str { if b { "True" } else { "False" } }
+fn name_at(names: Vec<str>, i: i32) -> str { names[iclamp(i, 0, names.len().to_i32() - 1).to_u64()].clone() }
+/// Il numero più corto che riletto dà lo stesso valore (i numeri interi senza decimali, come in .NET).
+pub fn f32_text(v: f32) -> str {
+    if v == std.f32.trunc(v) && std.f32.abs(v) < 1000000.0 { return "${v.to_i64()}" }
+    "$v"
+}
+pub fn hex2(v: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let a = ((v >> 4) & 15).to_u64()
+    let b = (v & 15).to_u64()
+    "${digits[a..a + 1]}${digits[b..b + 1]}"
+}
+pub fn color_text(c: u32) -> str { "#${hex2(alpha_of(c))}${hex2(red_of(c))}${hex2(green_of(c))}${hex2(blue_of(c))}" }
+pub fn parse_color(s: str) -> Option<u32> {
+    if s.len() != 9 || s.byte(0) != 35 { return .None }
+    let v: u32 = 0
+    for i in 1..9u64 {
+        let d = hex_digit(s.byte(i))
+        if d < 0 { return .None }
+        v = (v << 4) | d.to_u32()
+    }
+    .Some(v)
+}
+pub fn hex_digit(b: u8) -> i32 {
+    let c = b.to_i32()
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+}
+pub fn parse_int(s: str) -> Option<i32> {
+    let v = std.num.parse_i64(s.trim()) ?? return .None
+    if v < -2147483648 || v > 2147483647 { return .None }
+    .Some(v.to_i32())
+}
+pub fn parse_f32(s: str) -> Option<f32> {
+    let v = std.num.parse_f64(s.trim()) ?? return .None
+    .Some(v.to_f32())
+}
+
+pub fn Style.pairs(s: Style) -> Vec<Pair> {
+    [
+        Pair { key: "Line", value: color_text(s.line) }, Pair { key: "Fill", value: color_text(s.fill) },
+        Pair { key: "Thickness", value: "${s.thickness}" }, Pair { key: "Shadow", value: flag(s.shadow) },
+        Pair { key: "FontName", value: s.font.clone() }, Pair { key: "FontSize", value: f32_text(s.size) },
+        Pair { key: "Bold", value: flag(s.bold) }, Pair { key: "Italic", value: flag(s.italic) },
+        Pair { key: "HAlign", value: name_at(align_names(), s.halign) }, Pair { key: "VAlign", value: name_at(align_names(), s.valign) },
+        Pair { key: "Arrows", value: name_at(heads_names(), s.heads) }, Pair { key: "ArrowShape", value: name_at(arrow_names(), s.arrow) },
+        Pair { key: "Mode", value: name_at(mode_names(), s.mode) }, Pair { key: "PixelSize", value: "${s.pixel}" },
+        Pair { key: "BlurRadius", value: "${s.blur}" }, Pair { key: "CornerRadius", value: "${s.corner}" },
+        Pair { key: "Effect", value: name_at(effect_names(), s.effect) }, Pair { key: "Accent", value: color_text(s.accent) },
+        Pair { key: "Bubble", value: name_at(bubble_names(), s.bubble) }, Pair { key: "StepShape", value: name_at(step_names(), s.step) },
+        Pair { key: "StepFormat", value: name_at(format_names(), s.format) }, Pair { key: "Magnify", value: "${s.magnify}" },
+    ]
+}
+
+fn get_color(p: [Pair], key: str, old: u32) -> u32 {
+    let .Some(v) = lookup(p, key) else { return old }
+    parse_color(v) ?? old
+}
+fn get_int(p: [Pair], key: str, old: i32, lo: i32, hi: i32) -> i32 {
+    let .Some(v) = lookup(p, key) else { return old }
+    let .Some(n) = parse_int(v) else { return old }
+    iclamp(n, lo, hi)
+}
+fn get_bool(p: [Pair], key: str, old: bool) -> bool {
+    let .Some(v) = lookup(p, key) else { return old }
+    match std.text.ascii_lower_str(v.trim()) { "true" => true, "false" => false, _ => old }
+}
+fn get_name(p: [Pair], key: str, names: Vec<str>, old: i32) -> i32 {
+    let .Some(v) = lookup(p, key) else { return old }
+    let i = index_of(names, v)
+    if i >= 0 { i } else { old }
+}
+
+pub fn style_from(tool: i32, p: [Pair]) -> Style {
+    let s = default_style(tool)
+    s.line = get_color(p, "Line", s.line)
+    s.fill = get_color(p, "Fill", s.fill)
+    s.thickness = get_int(p, "Thickness", s.thickness, 0, 100)
+    s.shadow = get_bool(p, "Shadow", s.shadow)
+    if lookup(p, "FontName") is .Some(v) { if !v.is_empty() { s.font = v.clone() } }
+    if lookup(p, "FontSize") is .Some(v) { if parse_f32(v) is .Some(n) { s.size = fclamp(n, 4.0, 200.0) } }
+    s.bold = get_bool(p, "Bold", s.bold)
+    s.italic = get_bool(p, "Italic", s.italic)
+    s.halign = get_name(p, "HAlign", align_names(), s.halign)
+    s.valign = get_name(p, "VAlign", align_names(), s.valign)
+    s.heads = get_name(p, "Arrows", heads_names(), s.heads)
+    s.arrow = get_name(p, "ArrowShape", arrow_names(), s.arrow)
+    s.mode = get_name(p, "Mode", mode_names(), s.mode)
+    s.pixel = get_int(p, "PixelSize", s.pixel, 2, 100)
+    s.blur = get_int(p, "BlurRadius", s.blur, 1, 100)
+    s.corner = get_int(p, "CornerRadius", s.corner, 0, 200)
+    s.effect = get_name(p, "Effect", effect_names(), s.effect)
+    s.accent = get_color(p, "Accent", s.accent)
+    s.bubble = get_name(p, "Bubble", bubble_names(), s.bubble)
+    s.step = get_name(p, "StepShape", step_names(), s.step)
+    s.format = get_name(p, "StepFormat", format_names(), s.format)
+    s.magnify = get_int(p, "Magnify", s.magnify, 2, 8)
+    s
+}
+
+test "styles survive a save" {
+    for tool in 0..TOOL_COUNT {
+        for s in default_presets(tool) { assert style_from(tool, s.pairs()) == s }
+    }
+    assert color_text(DARK) == "#BE1E1E1E"
+    assert parse_color("#zz000000").is_none()
+    assert default_presets(T_ARROW).len() == 8
+}

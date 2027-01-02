@@ -1,0 +1,103 @@
+/// ONNX Runtime di Windows (System32\onnxruntime.dll, lo stesso di Windows ML): esegue i modelli del riconoscimento
+/// migliorato senza distribuire né scaricare codice. L'API C è una tabella di funzioni, chiamate per indice.
+namespace snap
+
+@derive(Copy) pub struct Ort { api: u64 = 0, env: u64 = 0, memory: u64 = 0 }
+/// Un modello caricato, coi nomi del primo ingresso e della prima uscita.
+@derive(Copy) pub struct Model { s: u64 = 0, input: u64 = 0, output: u64 = 0 }
+pub struct Tensor { data: Vec<f32> = [], shape: Vec<i64> = [], error: str = "" }
+
+/// Il testo UTF-8 con terminatore a un indirizzo.
+pub fn c_text(p: u64) -> str needs { Win } {
+    let b: Vec<u8> = []
+    let one: Vec<u8> = [0]
+    for i in 0..4096u64 {
+        let _ = Win.peek8(mut one, p + i, 1)
+        if one[0] == 0 { break }
+        b.push(one[0])
+    }
+    std.text.from_utf8_slice(b.view_of()) ?? ""
+}
+fn Ort.f(o: Ort, n: u64) -> u64 needs { Win } { entry(o.api, n) }
+fn entry(table: u64, n: u64) -> u64 needs { Win } {
+    let f = 0u64
+    let _ = Win.peek64(mut f, table + n * 8, 8)
+    f
+}
+/// Il messaggio di uno stato, che viene liberato; vuoto se è andata bene.
+fn Ort.fail(o: Ort, status: u64) -> str needs { Win, Com } {
+    if status == 0 { return "" }
+    let s = c_text(Com.ort_text(o.f(2), status))
+    Com.ort_free(o.f(93), status)
+    if s.is_empty() { "errore sconosciuto" } else { s }
+}
+fn onnx_path() -> str needs { Win } { expand_env("%SystemRoot%\\System32\\onnxruntime.dll") }
+pub fn onnx_present() -> bool needs { Win, Disk } { file_exists(onnx_path()) }
+/// Carica il runtime; il testo è l'errore.
+pub fn Ort.load() -> (Ort, str) needs { Win, Com } {
+    let base = system_proc("onnxruntime.dll", c"OrtGetApiBase")
+    if base == 0 { return (Ort {}, "onnxruntime.dll non è in System32") }
+    // Versione dell'API bassa, così vanno bene anche le versioni vecchie di Windows
+    let o = Ort { api: Com.ort_api(entry(Com.ort_base(base), 0), 7) }
+    if o.api == 0 { return (Ort {}, "versione di ONNX Runtime non supportata") }
+    let e = o.fail(Com.ort_env(o.f(3), 3, c_bytes("SnapBlood"), mut o.env))
+    if e.is_empty() { e = o.fail(Com.ort_memory(o.f(69), 1, 0, mut o.memory)) }
+    (o, e)
+}
+fn c_bytes(s: str) -> Vec<u8> {
+    let b = std.bytes.of_str(s)
+    b.push(0)
+    b
+}
+/// Carica un modello dai suoi byte, già verificati.
+pub fn Ort.open(o: Ort, data: [u8], threads: i32) -> (Model, str) needs { Win, Com } {
+    let options = 0u64
+    let m = Model {}
+    let e = o.fail(Com.ort_out(o.f(10), mut options))
+    if !e.is_empty() { return (m, e) }
+    e = o.fail(Com.ort_set(o.f(23), options, 99))
+    if e.is_empty() { e = o.fail(Com.ort_set(o.f(24), options, threads)) }
+    if e.is_empty() { e = o.fail(Com.ort_session(o.f(8), o.env, data, data.len, options, mut m.s)) }
+    Com.ort_free(o.f(100), options)
+    let alloc = 0u64
+    if e.is_empty() { e = o.fail(Com.ort_out(o.f(78), mut alloc)) }
+    if e.is_empty() { e = o.fail(Com.ort_name(o.f(36), m.s, 0, alloc, mut m.input)) }
+    if e.is_empty() { e = o.fail(Com.ort_name(o.f(37), m.s, 0, alloc, mut m.output)) }
+    (m, e)
+}
+pub fn Ort.close(o: Ort, m: Model) needs { Win, Com } {
+    let alloc = 0u64
+    if o.api == 0 || m.s == 0 { return }
+    let _ = o.fail(Com.ort_out(o.f(78), mut alloc))
+    for p in [m.input, m.output] { if p != 0 { let _ = Com.call_p_free(o.f(76), alloc, p) } }
+    Com.ort_free(o.f(95), m.s)
+}
+/// Esegue il modello su un tensore e restituisce il primo risultato con la sua forma. Si può chiamare da più thread insieme.
+pub fn Ort.run(o: Ort, m: Model, input: [f32], shape: [i64]) -> Tensor needs { Win, Com } {
+    let out = Tensor {}
+    let tensor = 0u64
+    let result = 0u64
+    let info = 0u64
+    out.error = o.fail(Com.ort_tensor(o.f(49), o.memory, input, input.len * 4, shape, shape.len, 1, mut tensor))
+    if out.error.is_empty() { out.error = o.fail(Com.ort_run(o.f(9), m.s, 0, [m.input], [tensor], 1, [m.output], 1, mut result)) }
+    if out.error.is_empty() { out.error = o.fail(Com.ort_get(o.f(65), result, mut info)) }
+    let n = 0u64
+    if out.error.is_empty() { out.error = o.fail(Com.ort_get(o.f(61), info, mut n)) }
+    if out.error.is_empty() && n > 0 && n <= 8 {
+        out.shape = Vec.filled(n, 0)
+        out.error = o.fail(Com.ort_dims(o.f(62), info, mut out.shape, n))
+        let total: i64 = 1
+        for d in out.shape { total *= if d < 0 || d > 1000000 { 0 } else { d } }
+        let at = 0u64
+        if out.error.is_empty() { out.error = o.fail(Com.ort_get(o.f(51), result, mut at)) }
+        if total <= 0 || total > 500000000 { out.error = "risultato di dimensione inattesa" }
+        if out.error.is_empty() {
+            out.data = Vec.filled(total.to_u64(), 0.0)
+            let _ = Win.peekf(mut out.data, at, total.to_u64() * 4)
+        }
+    }
+    if info != 0 { Com.ort_free(o.f(99), info) }
+    if result != 0 { Com.ort_free(o.f(96), result) }
+    if tensor != 0 { Com.ort_free(o.f(96), tensor) }
+    out
+}

@@ -1,0 +1,691 @@
+/// Le finestrelle dell'editor: stili rapidi, timbri, ridimensiona, bordo; e la domanda sulla pulizia automatica.
+namespace snap
+
+const W_PRESETS: i32 = 1
+const W_STAMPS: i32 = 2
+const W_SIZE: i32 = 3
+const W_BORDER: i32 = 4
+const W_DELETE: i32 = 5
+
+struct StampCell { r: Rect, stamp: str = "", cmd: i32 = 0, text: str = "" }
+pub struct Popup {
+    kind: i32, h: u64 = 0, who: i64 = 0, owner: u64 = 0, ui: Ui = Ui {}, tool: i32 = 0, previews: Vec<Bmp> = [], hot: i32 = -1, hot_close: bool = false,
+    cells: Vec<StampCell> = [], heads: Vec<(str, Rect)> = [], scroll: i32 = 0, tall: i32 = 0, tracking: bool = false,
+    w: i32 = 0, ht: i32 = 0, ratio: f64 = 1.0, keep: bool = true, color: u32 = 0,
+}
+pub const R_BORDER: i32 = 40
+pub const R_DELETE_DAYS: i32 = 41
+
+// Elementi delle finestre di dialogo
+const D_OK: i32 = 1
+const D_CANCEL: i32 = 2
+const D_W: i32 = 3
+const D_H: i32 = 4
+const D_KEEP: i32 = 5
+const D_COLOR: i32 = 6
+const D_DAYS: i32 = 7
+const S_SIZE: i32 = 1
+
+pub fn App.close_popup(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    while !a.popup.is_empty() {
+        let p = move (a.popup.pop() ?? return)
+        a.hint("")
+        let _ = Win.set_window_ptr(p.h, -21, 0)
+        let _ = Win.destroy_window(p.h)
+        for b in p.previews { b.free() }
+        p.ui.free()
+    }
+}
+pub fn App.close_dialog(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    while !a.dialog.is_empty() {
+        let p = move (a.dialog.pop() ?? return)
+        if p.owner != 0 {
+            let _ = Win.enable_window(p.owner, 1)
+            let _ = Win.set_foreground(p.owner)
+        }
+        let _ = Win.set_window_ptr(p.h, -21, 0)
+        let _ = Win.destroy_window(p.h)
+        p.ui.free()
+    }
+}
+/// Accanto al pulsante dello strumento, dentro lo schermo.
+fn App.place_popup(mut a: App, i: u64, tool: i32, w: i32, h: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let r = a.editors[i].ui.area(E_TOOL + tool)
+    let p = Point { x: r.right() + 2, y: r.y }
+    let _ = Win.client_to_screen(a.editors[i].h, mut p)
+    let area = work_area_at(p)
+    let _ = Win.set_window_pos(a.popup[0].h, -1, imax(area.x, imin(p.x, area.right() - w)), imax(area.y, imin(p.y, area.bottom() - h)), w, h, 0x40)
+    let _ = Win.set_foreground(a.popup[0].h)
+    let _ = Win.set_focus(a.popup[0].h)
+}
+fn App.new_popup(mut a: App, i: u64, kind: i32, style: u32) needs { Win, Gp, Com, Disk, Sys } {
+    a.close_popup()
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    a.ed_sync(i)
+    // Popup con ombra, senza voce nella barra delle applicazioni
+    let h = make_window("", 0x80000000 | style, 0x80, rect(0, 0, 10, 10), a.editors[i].h, a.id)
+    let _ = Win.dwm_set(h, 33, [3], 4)
+    if a.pal.dark { let _ = Win.window_theme(h, wide("DarkMode_Explorer"), 0) }
+    a.popup.push(Popup { kind, h, who: a.editors[i].id, owner: a.editors[i].h, ui: Ui.new(h, a.pal) })
+}
+
+// ---- stili rapidi ---------------------------------------------------------------------------------
+
+pub fn App.show_presets(mut a: App, i: u64, tool: i32) needs { Win, Gp, Com, Disk, Sys } {
+    a.new_popup(i, W_PRESETS, 0)
+    a.popup[0].tool = tool
+    a.fill_presets()
+    let s = a.popup[0].preset_size()
+    a.place_popup(i, tool, s.0, s.1)
+}
+fn App.fill_presets(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    for b in a.popup[0].previews { b.free() }
+    a.popup[0].previews = []
+    let u = a.popup[0].ui.dpi
+    for st in a.cfg.presets(a.popup[0].tool) { a.popup[0].previews.push(preset_preview(a.popup[0].tool, st, (104 - 14) * u / 96 - 8, 52 * u / 96 - 8, mut a.cache)) }
+    a.popup[0].hot = -1
+}
+fn Popup.preset_size(p: Popup) -> (i32, i32) {
+    let rows = (p.previews.len().to_i32() + 3) / 3
+    (p.ui.u(8) * 2 + 3 * p.ui.u(104) + 2 * p.ui.u(6), p.ui.u(8) * 2 + rows * p.ui.u(52) + (rows - 1) * p.ui.u(6) + p.ui.u(24))
+}
+fn Popup.preset_cell(p: Popup, i: i32) -> Rect { rect(p.ui.u(8) + (i % 3) * (p.ui.u(104) + p.ui.u(6)), p.ui.u(8) + (i / 3) * (p.ui.u(52) + p.ui.u(6)), p.ui.u(104), p.ui.u(52)) }
+fn Popup.preset_close(p: Popup, i: i32) -> Rect {
+    let c = p.preset_cell(i)
+    rect(c.right() - p.ui.u(14) - 2, c.y + 2, p.ui.u(14), p.ui.u(14))
+}
+fn Popup.preset_footer(p: Popup) -> Rect {
+    let s = p.preset_size()
+    rect(p.ui.u(8), s.1 - p.ui.u(24) - p.ui.u(4), s.0 - p.ui.u(16), p.ui.u(24))
+}
+/// La casella sotto il punto; -2: "Ripristina predefiniti"; -1: niente.
+fn Popup.preset_at(p: Popup, q: Point) -> i32 needs { Win } {
+    for i in 0..p.previews.len().to_i32() + 1 { if p.preset_cell(i).has(q) { return i } }
+    let f = p.preset_footer()
+    if rect(f.x, f.y, p.ui.text_w(t("preset.reset")), f.h).has(q) { -2 } else { -1 }
+}
+fn Popup.paint_presets(p: Popup, g: Gfx) needs { Win, Gp, Com, Disk, Sys } {
+    let n = p.previews.len().to_i32()
+    let pal = p.ui.pal
+    let radius = 4.0f32
+    for i in 0..n {
+        let c = p.preset_cell(i)
+        let b = p.previews[i.to_u64()]
+        g.image(b, rect(c.x + 4, c.y + (c.h - b.ht()) / 2, b.w(), b.ht()).f())
+        draw_round(g, if i == p.hot { pal.accent } else { pal.border }, half(c), radius, if i == p.hot { 2.0 } else { 1.0 })
+        if i == p.hot {
+            let x = p.preset_close(i).f()
+            g.smooth(true)
+            g.disc(if p.hot_close { rgb(178, 34, 34) } else { pal.danger() }, x)
+            let pen = Pen.new(WHITE, fmax(1.5, x.w / 8.0))
+            let m = x.w * 0.3
+            g.line(pen, pt(x.x + m, x.y + m), pt(x.right() - m, x.bottom() - m))
+            g.line(pen, pt(x.right() - m, x.y + m), pt(x.x + m, x.bottom() - m))
+            pen.free()
+        }
+    }
+    let add = p.preset_cell(n)
+    let pen = Pen.new(if p.hot == n { pal.accent } else { pal.border }, 1.0)
+    pen.dashed()
+    let path = Path.rounded(half(add), radius)
+    g.smooth(true)
+    g.stroke(pen, path)
+    path.free()
+    pen.free()
+    let _ = Gp.g_flush(g.h, 1)
+    for i in 0..imin(n, 9) {
+        let c = p.preset_cell(i)
+        p.ui.text("${i + 1}", rect(c.x, c.bottom() - p.ui.u(20), c.w - 5, p.ui.u(18)), pal.muted, 0, 2, false)
+    }
+    p.ui.text("+  ${t("preset.save")}", add, pal.muted, 0, 1, false)
+    let f = p.preset_footer()
+    p.ui.text(t("preset.reset"), f, if p.hot == -2 { pal.accent_hover() } else { pal.accent }, 0, 0, false)
+    p.ui.text(t("preset.hint"), f, pal.muted, 0, 2, false)
+}
+fn App.click_preset(mut a: App, q: Point) needs { Win, Gp, Com, Disk, Sys } {
+    let tool = a.popup[0].tool
+    let i = a.editor(a.popup[0].who) ?? return
+    let at = a.popup[0].preset_at(q)
+    let n = a.popup[0].previews.len().to_i32()
+    let list = a.cfg.presets(tool)
+    if at == -1 { return }
+    if at == -2 { list = default_presets(tool) } else if at == n {
+        let st = a.editors[i].sf.styles[tool.to_u64()].clone()
+        for it in a.editors[i].sf.selected_items() {
+            if it.kind == tool {
+                st = it.st.clone()
+                break
+            }
+        }
+        list.push(st)
+    } else if a.popup[0].preset_close(at).has(q) { let _ = list.remove(at.to_u64()) ?? return } else {
+        a.close_popup()
+        a.editors[i].sf.apply_preset(tool, list[at.to_u64()])
+        a.ed_sync(i)
+        return
+    }
+    a.cfg.set_presets(tool, list)
+    a.cfg.save()
+    a.fill_presets()
+    let s = a.popup[0].preset_size()
+    let _ = Win.set_window_pos(a.popup[0].h, 0, 0, 0, s.0, s.1, 0x16)
+    redraw(a.popup[0].h)
+}
+
+/// Uno sfondo con righe di "testo" grigio, per evidenziatore, offuscamento e lente.
+fn sample_background(w: i32, h: i32) -> Bmp needs { Gp } {
+    let b = Bmp.new(w, h)
+    let g = Gfx.of(b)
+    g.clear(WHITE)
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    let line = fmax(4.0, fh / 6.0)
+    let words: [f32; 10] = [14.0, 22.0, 9.0, 17.0, 25.0, 12.0, 19.0, 8.0, 15.0, 21.0]
+    let n: u64 = 0
+    let y = line * 0.6
+    while y < fh - 2.0 {
+        let x: f32 = 4.0
+        while x < fw - 4.0 {
+            let len = words[n % 10] * fw / 140.0
+            g.fill_f(rgb(105, 105, 105), rf(x, y, fmin(len, fw - 4.0 - x), line * 0.45))
+            x += len + fw / 40.0
+            n += 1
+        }
+        y += line
+    }
+    g.free()
+    b
+}
+/// L'anteprima di uno stile: un oggetto campione disegnato col suo codice.
+pub fn preset_preview(tool: i32, st: Style, wi: i32, hi: i32, mut cache: Cache) -> Bmp needs { Win, Gp, Com, Disk, Sys } {
+    let b = Bmp.new(wi, hi)
+    let g = Gfx.of(b)
+    g.clear(WHITE)
+    let bg = sample_background(wi, hi)
+    if tool == T_HIGHLIGHT || tool == T_OBFUSCATE || tool == T_MAGNIFIER { g.image(bg, bg.full().f()) }
+    g.smooth(true)
+    let w = wi.to_f32()
+    let h = hi.to_f32()
+    let i = Item { id: 1, kind: tool, st: st.clone(), r: rf(w * 0.18, h * 0.2, w * 0.64, h * 0.6) }
+    match tool {
+        T_LINE | T_ARROW => i.set_points(pt(w * 0.12, h * 0.64), pt(w * 0.86, h * 0.36))
+        T_POLYLINE => {
+            i.pts = if alpha_of(st.fill) > 0 { [pt(w * 0.22, h * 0.8), pt(w * 0.8, h * 0.8), pt(w * 0.68, h * 0.18)] } else { [pt(w * 0.12, h * 0.7), pt(w * 0.38, h * 0.3), pt(w * 0.6, h * 0.68), pt(w * 0.86, h * 0.3)] }
+            i.update_bounds()
+        }
+        T_FREEHAND => {
+            for k in 0..20u32 {
+                let x = 0.12 + 0.04 * k.to_f32()
+                if x <= 0.881 { i.add_point(pt(w * x, h * (0.5 + 0.22 * std.f32.sin(x * 11.0)))) }
+            }
+        }
+        T_TEXT => {
+            i.st.halign = 1
+            i.st.valign = 1
+            if i.st.px() > h * 0.5 { i.st.size = h * 0.5 * 0.75 }
+            i.text = "AaBb"
+            i.r = rf(w * 0.08, h * 0.1, w * 0.84, h * 0.8)
+        }
+        T_BUBBLE => {
+            i.r = rf(w * 0.22, h * 0.1, w * 0.56, h * 0.56)
+            if i.st.px() > i.r.h * 0.5 { i.st.size = i.r.h * 0.5 * 0.75 }
+            i.text = "AaBb"
+            i.a = pt(w * 0.32, h * 0.92)
+        }
+        T_STEP => {
+            let s = h * 0.62
+            i.r = if i.st.step == 2 { rf((w - s) / 2.0, h * 0.08, s, h * 0.84) } else { rf((w - s) / 2.0, (h - s) / 2.0, s, s) }
+        }
+        T_MAGNIFIER => {
+            let s = h * 0.82
+            i.a = pt(w * 0.24, h * 0.55)
+            i.on = true
+            i.r = rf(w * 0.86 - s, (h - s) / 2.0, s, s)
+        }
+        T_BRACE => i.r = rf(w * 0.42, h * 0.1, w * 0.16, h * 0.8)
+        _ => {}
+    }
+    let c = Ctx { bg }
+    i.draw(g, mut c, mut cache)
+    g.free()
+    bg.free()
+    // Le anteprime non devono lasciare offuscamenti in memoria con una chiave che tornerebbe uguale
+    cache.clear_blurs()
+    b
+}
+
+// ---- timbri ------------------------------------------------------------------------------------------
+
+pub fn App.show_stamps(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.new_popup(i, W_STAMPS, 0x200000)
+    let recent: Vec<str> = []
+    for s in a.cfg.s.recent_stamps { if stamp_valid(s) { recent.push(s.clone()) } }
+    a.popup[0].layout_stamps(recent, a.cfg.stamps_folder())
+    let u = a.popup[0].ui.dpi
+    a.place_popup(i, T_STAMP, 470 * u / 96, 34 * u / 96 + imin(a.popup[0].tall, 470 * u / 96) + 4)
+    a.stamps_header()
+    a.scroll_stamps(0)
+}
+fn App.stamps_header(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let w = a.popup[0].ui.client().w
+    let u = a.popup[0].ui.dpi
+    let label = t("stamp.size")
+    let lw = a.popup[0].ui.text_w(label)
+    let v = iclamp(a.cfg.s.stamp_scale, 50, 300)
+    let p = a.pal.surface
+    a.popup[0].ui.spots = [
+        Spot { r: rect(8 * u / 96, 0, lw + 4, 34 * u / 96), text: label },
+        Spot { r: rect(w - 56 * u / 96, 0, 48 * u / 96, 34 * u / 96), text: "$v%", right: true },
+        Spot { id: S_SIZE, r: rect(16 * u / 96 + lw, 3 * u / 96, w - 76 * u / 96 - lw, 28 * u / 96), kind: K_SLIDER, value: (v - 50).to_f32() / 250.0, back: p },
+    ]
+}
+fn Popup.layout_stamps(mut p: Popup, recent: [str], folder: str) needs { Win, Gp, Com, Disk, Sys } {
+    let cell = p.ui.u(40)
+    let gap = p.ui.u(4)
+    let pad = p.ui.u(8)
+    let head = p.ui.u(24)
+    let w = p.ui.u(470) - Win.metrics(2)
+    let y = pad
+    let mine: Vec<str> = []
+    for f in list_files(folder) { if is_image_file(f.path) { mine.push("f:${f.path}") } }
+    mine.sort()
+    let sections: Vec<(str, Vec<str>)> = [
+        ("recent", recent.to_vec()), ("classic", stamps_classic()), ("arrows", stamps_arrows()), ("mouse", stamps_mouse()), ("text", stamps_texts()),
+        ("positive", stamps_positive()), ("negative", stamps_negative()), ("symbols", stamps_symbols()), ("mine", mine),
+    ]
+    for s in sections {
+        if s.0 == "recent" && s.1.is_empty() { continue }
+        p.heads.push((t("stamp.${s.0}"), rect(pad, y, w - pad * 2, head)))
+        y += head
+        let x = pad
+        let list: Vec<StampCell> = []
+        for k in s.1 { if list.len() < 200 { list.push(StampCell { r: Rect { w: if stamp_wide(k) { 3 } else { 1 } }, stamp: k.clone() }) } }
+        if s.0 == "mine" {
+            list.push(StampCell { r: Rect { w: 3 }, cmd: 1, text: t("stamp.browse") })
+            list.push(StampCell { r: Rect { w: 3 }, cmd: 2, text: t("stamp.openFolder") })
+        }
+        for c0 in list {
+            let c = c0.clone()
+            let cw = c.r.w * cell + (c.r.w - 1) * gap
+            if x + cw > w - pad && x > pad {
+                x = pad
+                y += cell + gap
+            }
+            c.r = rect(x, y, cw, cell)
+            p.cells.push(c)
+            x += cw + gap
+        }
+        if x > pad { y += cell + gap }
+        y += gap
+    }
+    p.tall = y + pad
+}
+fn App.scroll_stamps(mut a: App, to: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let view = a.popup[0].ui.client().h - a.popup[0].ui.u(34)
+    a.popup[0].scroll = iclamp(to, 0, imax(0, a.popup[0].tall - view))
+    let _ = Win.scroll_info(a.popup[0].h, 1, ScrollInfo { mask: 7, max: a.popup[0].tall - 1, page: view.to_u32(), pos: a.popup[0].scroll }, 1)
+    redraw(a.popup[0].h)
+}
+fn Popup.stamp_at(p: Popup, q: Point) -> i32 {
+    let head = p.ui.u(34)
+    if q.y < head { return -1 }
+    let c = Point { x: q.x, y: q.y - head + p.scroll }
+    for i in 0..p.cells.len() { if p.cells[i].r.has(c) { return i.to_i32() } }
+    -1
+}
+fn App.paint_stamps(mut a: App, g: Gfx) needs { Win, Gp, Com, Disk, Sys } {
+    let c = a.popup[0].ui.client()
+    let head = a.popup[0].ui.u(34)
+    let dy = head - a.popup[0].scroll
+    let inset = imax(2, a.popup[0].ui.u(40) / 10)
+    let pal = a.pal
+    g.clip(rect(0, head, c.w, c.h - head))
+    for i in 0..a.popup[0].cells.len() {
+        let r = a.popup[0].cells[i].r.offset(0, dy)
+        if r.bottom() < head || r.y > c.h { continue }
+        if i.to_i32() == a.popup[0].hot {
+            g.fill(with_alpha(60, pal.accent), r)
+            g.frame(pal.accent, rect(r.x, r.y, r.w - 1, r.h - 1))
+        }
+        let s = a.popup[0].cells[i].stamp.clone()
+        if s.is_empty() {
+            g.frame(pal.border, rect(r.x, r.y, r.w - 1, r.h - 1))
+            continue
+        }
+        let area = r.inflate(0 - inset, 0 - inset).f()
+        if stamp_wide(s) || s.starts_with("f:") {
+            let ratio = stamp_ratio(s, mut a.cache)
+            let w = fmin(area.w, area.h * ratio)
+            let h = w / ratio
+            area = rf(area.x + (area.w - w) / 2.0, area.y + (area.h - h) / 2.0, w, h)
+        }
+        draw_stamp(g, s, area, rgb(215, 30, 30), 1.0, mut a.cache)
+    }
+    for h in a.popup[0].heads {
+        let r = h.1.offset(0, dy)
+        let x = r.x + a.popup[0].ui.measure(h.0, F_BOLD, 0).0 + 6
+        g.fill(pal.line, rect(x, r.y + r.h / 2, r.right() - x, 1))
+    }
+    let _ = Gp.g_flush(g.h, 1)
+    let dc = a.popup[0].ui.back.dc
+    let _ = Win.clip_rect(dc, 0, head, c.w, c.h)
+    for h in a.popup[0].heads { a.popup[0].ui.text(h.0, h.1.offset(0, dy), pal.text, F_BOLD, 0, false) }
+    for k in a.popup[0].cells { if k.cmd != 0 { a.popup[0].ui.text(k.text, k.r.offset(0, dy), pal.accent, 0, 1, false) } }
+    let _ = Win.select_clip(dc, 0)
+}
+fn App.pick_stamp(mut a: App, at: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let i = a.editor(a.popup[0].who) ?? return
+    let c = a.popup[0].cells[at.to_u64()].clone()
+    if c.cmd == 2 {
+        let _ = make_dirs(a.cfg.stamps_folder())
+        open_folder(a.cfg.stamps_folder())
+        return
+    }
+    a.close_popup()
+    if c.cmd == 1 {
+        a.todo.push(Todo { kind: M_OPEN, tag: R_ED_STAMPS, who: a.editors[i].id, owner: a.editors[i].h, text: OPEN_FILTER, color: 1 })
+        return
+    }
+    let list: Vec<str> = [c.stamp.clone()]
+    for s in a.cfg.s.recent_stamps { if s != c.stamp && list.len() < 12 { list.push(s.clone()) } }
+    a.cfg.s.recent_stamps = list
+    a.editors[i].sf.stamp = c.stamp.clone()
+    a.editors[i].sf.set_tool(T_STAMP)
+    a.ed_sync(i)
+    a.ed_say(i, t("stamp.hint"), "")
+}
+fn App.drag_scale(mut a: App, q: Point) needs { Win, Gp, Com, Disk, Sys } {
+    let r = a.popup[0].ui.area(S_SIZE)
+    let e = a.popup[0].ui.u(8)
+    a.set_scale(50 + iround(fclamp((q.x - r.x - e).to_f32() / (r.w - 2 * e).to_f32(), 0.0, 1.0) * 250.0))
+}
+fn App.set_scale(mut a: App, v: i32) needs { Win, Gp, Com, Disk, Sys } {
+    a.cfg.s.stamp_scale = iclamp(v, 50, 300)
+    if a.editor(a.popup[0].who) is .Some(i) { a.editors[i].sf.stamp_scale = a.cfg.s.stamp_scale.to_f32() / 100.0 }
+    a.stamps_header()
+    redraw(a.popup[0].h)
+}
+
+// ---- messaggi delle finestrelle ------------------------------------------------------------------------
+
+pub fn App.popup_msg(mut a: App, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    let h = a.popup[0].h
+    let stamps = a.popup[0].kind == W_STAMPS
+    let q = mouse_point(l)
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(h, mut p)
+            let g = a.popup[0].ui.begin(a.pal.surface)
+            if stamps {
+                a.popup[0].ui.draw(g)
+                a.paint_stamps(g)
+            } else { a.popup[0].paint_presets(g) }
+            g.free()
+            a.popup[0].ui.show(dc, p.rc.rect())
+            let _ = Win.end_paint(h, p)
+        }
+        0x14 => return .Some(1)
+        0x06 => if w & 0xFFFF == 0 { a.close_popup() }
+        0x200 => {
+            if !a.popup[0].tracking {
+                a.popup[0].tracking = true
+                let _ = Win.mouse_track(TrackMouse { hwnd: h })
+            }
+            if stamps && a.popup[0].ui.down == S_SIZE {
+                a.drag_scale(q)
+                return .Some(0)
+            }
+            let at = if stamps { a.popup[0].stamp_at(q) } else { a.popup[0].preset_at(q) }
+            let close = !stamps && at >= 0 && at < a.popup[0].previews.len().to_i32() && a.popup[0].preset_close(at).has(q)
+            let _ = Win.set_cursor(Win.load_cursor(0, if at != -1 { 32649 } else { 32512 }))
+            if at == a.popup[0].hot && close == a.popup[0].hot_close { return .Some(0) }
+            a.popup[0].hot = at
+            a.popup[0].hot_close = close
+            if stamps { a.hint(if at < 0 { "" } else { stamp_hint(a.popup[0].cells[at.to_u64()].stamp) }) }
+            redraw(h)
+        }
+        0x20 => return if l & 0xFFFF == 1 { .Some(1) } else { .None }
+        0x2A3 => {
+            a.popup[0].tracking = false
+            a.popup[0].hot = -1
+            a.hint("")
+            redraw(h)
+        }
+        0x201 | 0x203 => if stamps && a.popup[0].ui.at(q) == S_SIZE {
+            a.popup[0].ui.down = S_SIZE
+            let _ = Win.set_capture(h)
+            a.drag_scale(q)
+        }
+        0x202 => {
+            if stamps && a.popup[0].ui.down == S_SIZE {
+                a.popup[0].ui.down = 0
+                let _ = Win.release_capture()
+            } else if stamps {
+                let at = a.popup[0].stamp_at(q)
+                if at >= 0 { a.pick_stamp(at) }
+            } else { a.click_preset(q) }
+        }
+        0x20A => if stamps { a.scroll_stamps(a.popup[0].scroll - wheel_delta(w)) }
+        0x115 => {
+            let info = ScrollInfo {}
+            let _ = Win.get_scroll_info(h, 1, mut info)
+            let to = match (w & 0xFFFF).to_i32() { 0 => info.pos - 40, 1 => info.pos + 40, 2 => info.pos - info.page.to_i32(), 3 => info.pos + info.page.to_i32(), 4 | 5 => info.track, _ => info.pos }
+            a.scroll_stamps(to)
+        }
+        0x100 => {
+            let k = w.to_i32()
+            if k == 0x1B { a.close_popup() } else if stamps && (k == 0x25 || k == 0x27) { a.set_scale(a.cfg.s.stamp_scale + (if k == 0x25 { -10 } else { 10 })) } else if !stamps && k >= 0x31 && k <= 0x39 {
+                let n = k - 0x31
+                if n < a.popup[0].previews.len().to_i32() {
+                    let c = a.popup[0].preset_cell(n)
+                    a.click_preset(Point { x: c.x + 5, y: c.y + c.h / 2 })
+                }
+            }
+        }
+        _ => return .None
+    }
+    .Some(0)
+}
+fn stamp_hint(s: str) -> str needs { Win } {
+    if s.starts_with("f:") { return file_name(stamp_id(s)) }
+    if !s.starts_with("v:") || stamp_wide(s) { return "" }
+    let key = "stamp.${stamp_id(s)}"
+    let name = t(key)
+    if name == key { "" } else { name }
+}
+
+// ---- finestre di dialogo -------------------------------------------------------------------------------
+
+fn App.new_dialog(mut a: App, kind: i32, who: i64, owner: u64, title: str, w: i32, h: i32) needs { Win, Gp, Com, Disk, Sys } {
+    a.close_popup()
+    a.close_dialog()
+    let style: u32 = 0x80C80000
+    let ex: u32 = if owner == 0 { 0x10008 } else { 0x10001 }
+    let win = make_window(title, style, ex, rect(0, 0, 10, 10), owner, a.id)
+    let ui = Ui.new(win, a.pal)
+    let (ow, oh) = outer_size(w * ui.dpi / 96, h * ui.dpi / 96, style, ex, ui.dpi.to_u32())
+    let area = work_area_at(cursor_position())
+    if owner != 0 {
+        let r = RECT {}
+        let _ = Win.get_window_rect(owner, mut r)
+        area = r.rect()
+    }
+    let at = centered(ow, oh, area)
+    style_window(win, a.pal, false)
+    a.dialog.push(Popup { kind, h: win, who, owner, ui: move ui })
+    if owner != 0 { let _ = Win.enable_window(owner, 0) }
+    let _ = Win.set_window_pos(win, 0, at.x, at.y, ow, oh, 0x44)
+    let _ = Win.set_foreground(win)
+    let _ = Win.set_focus(win)
+}
+pub fn App.ask_size(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    a.ed_sync(i)
+    let w = a.editors[i].sf.image.w()
+    let h = a.editors[i].sf.image.ht()
+    a.new_dialog(W_SIZE, a.editors[i].id, a.editors[i].h, t("resize.title"), 300, 150)
+    a.dialog[0].w = w
+    a.dialog[0].ht = h
+    a.dialog[0].ratio = w.to_f64() / h.to_f64()
+    a.dialog[0].ui.focus = D_W
+    a.build_dialog()
+}
+pub fn App.ask_border(mut a: App, i: u64) needs { Win, Gp, Com, Disk, Sys } {
+    a.ed_read_box(i)
+    a.editors[i].sf.commit_text()
+    a.ed_sync(i)
+    let c = a.editors[i].sf.style_of().line
+    a.new_dialog(W_BORDER, a.editors[i].id, a.editors[i].h, t("border.title"), 300, 118)
+    a.dialog[0].w = 2
+    a.dialog[0].color = c
+    a.dialog[0].ui.focus = D_W
+    a.build_dialog()
+}
+pub fn App.offer_auto_delete(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.cfg.s.auto_delete_asked { return }
+    let q = tf("autoDelete.question", [a.cfg.output()])
+    let m = Ui.new(0, a.pal)
+    let u = imax(96, m.dpi)
+    let h = (m.measure(q, 0, 380).1 + m.measure(t("autoDelete.hint"), 0, 380).1) * 96 / u + 120
+    m.free()
+    a.new_dialog(W_DELETE, 0, 0, t("autoDelete.title"), 418, h)
+    a.dialog[0].w = if day_choices().contains(a.cfg.s.auto_delete_days) { a.cfg.s.auto_delete_days } else { 30 }
+    a.build_dialog()
+}
+fn App.build_dialog(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let u = a.dialog[0].ui
+    let p = a.pal
+    let c = u.client()
+    let b = (c.h - u.u(38))
+    let ok = Spot { id: D_OK, r: rect(c.w - u.u(176), b, u.u(80), u.u(27)), kind: K_PRIMARY, text: "OK" }
+    let cancel = Spot { id: D_CANCEL, r: rect(c.w - u.u(90), b, u.u(80), u.u(27)), kind: K_STANDARD, text: t("dialog.cancel") }
+    let label = Spot { r: rect(u.u(12), u.u(14), u.u(110), u.u(25)) }
+    let box = Spot { kind: K_NUMBER, r: rect(u.u(126), u.u(14), u.u(90), u.u(25)) }
+    let list: Vec<Spot> = []
+    match a.dialog[0].kind {
+        W_SIZE => {
+            let down = u.u(32)
+            list = [
+                Spot { text: t("resize.width"), ..label.clone() }, Spot { id: D_W, text: u.number_text(D_W, a.dialog[0].w), ..box.clone() },
+                Spot { text: t("resize.height"), r: label.r.offset(0, down) }, Spot { id: D_H, kind: K_NUMBER, text: u.number_text(D_H, a.dialog[0].ht), r: box.r.offset(0, down) },
+                Spot { id: D_KEEP, kind: K_CHECK, text: t("resize.keepRatio"), on: a.dialog[0].keep, r: rect(u.u(126), u.u(76), u.u(170), u.u(22)) }, ok, cancel,
+            ]
+        }
+        W_BORDER => list = [
+            Spot { text: t("border.thickness"), ..label.clone() }, Spot { id: D_W, text: u.number_text(D_W, a.dialog[0].w), ..box.clone() },
+            Spot { text: t("border.color"), r: label.r.offset(0, u.u(32)) },
+            Spot { kind: K_FILL, color: p.border, r: rect(u.u(126), u.u(46), u.u(90), u.u(25)) },
+            Spot { id: D_COLOR, kind: K_FILL, color: a.dialog[0].color | 0xFF000000, r: rect(u.u(126) + 1, u.u(46) + 1, u.u(90) - 2, u.u(25) - 2) }, ok, cancel,
+        ]
+        _ => {
+            let x = u.u(19)
+            let q = tf("autoDelete.question", [a.cfg.output()])
+            let qh = u.measure(q, 0, u.u(380)).1
+            let hint = t("autoDelete.hint")
+            let y = u.u(14) + qh + u.u(10)
+            list = [
+                Spot { text: q, wrap: true, r: rect(x, u.u(14), u.u(380), qh + 4) }, Spot { id: D_DAYS, kind: K_COMBO, text: day_name(a.dialog[0].w), r: rect(x, y, u.u(190), u.u(28)) },
+                Spot { text: hint, wrap: true, color: p.muted, r: rect(x, y + u.u(38), u.u(380), u.measure(hint, 0, u.u(380)).1 + 4) },
+                Spot { id: D_OK, r: cancel.r.offset(0 - u.u(6), 0), kind: K_PRIMARY, text: "OK" },
+            ]
+        }
+    }
+    a.dialog[0].ui.spots = list
+    redraw(a.dialog[0].h)
+}
+fn App.dialog_number(mut a: App, id: i32, v: i32) {
+    let keep = a.dialog[0].keep && a.dialog[0].kind == W_SIZE
+    if id == D_W {
+        a.dialog[0].w = v
+        if keep { a.dialog[0].ht = iclamp(iround((v.to_f64() / a.dialog[0].ratio).to_f32()), 1, MAX_SIDE) }
+    } else {
+        a.dialog[0].ht = v
+        if keep { a.dialog[0].w = iclamp(iround((v.to_f64() * a.dialog[0].ratio).to_f32()), 1, MAX_SIDE) }
+    }
+}
+pub fn App.dialog_msg(mut a: App, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    let h = a.dialog[0].h
+    let most = if a.dialog[0].kind == W_SIZE { MAX_SIDE } else { 100 }
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(h, mut p)
+            let g = a.dialog[0].ui.begin(a.pal.background)
+            a.dialog[0].ui.draw(g)
+            g.free()
+            a.dialog[0].ui.show(dc, p.rc.rect())
+            let _ = Win.end_paint(h, p)
+        }
+        0x14 => return .Some(1)
+        0x200 | 0x201 | 0x202 | 0x203 | 0x2A3 => {
+            let id = a.dialog[0].ui.mouse(m, l)
+            if id == 0 { return .Some(0) }
+            if id == D_W || id == D_H {
+                let now = if id == D_W { a.dialog[0].w } else { a.dialog[0].ht }
+                let v = a.dialog[0].ui.number_click(id, mouse_point(l), now, 1, most, 1)
+                if v is .Some(x) { a.dialog_number(id, x) }
+                a.build_dialog()
+            } else { a.dialog_click(id) }
+        }
+        0x100 => {
+            let k = w.to_i32()
+            let f = a.dialog[0].ui.focus
+            if k == 0x0D { a.dialog_click(if f == D_CANCEL { D_CANCEL } else { D_OK }) } else if k == 0x1B { a.dialog_click(D_CANCEL) } else if k == 9 {
+                a.dialog[0].ui.typed = ""
+                a.dialog[0].ui.next_focus(key_down(0x10))
+                a.build_dialog()
+            } else if k == 0x20 && f != D_W && f != D_H { a.dialog_click(f) } else if f == D_W || f == D_H {
+                let now = if f == D_W { a.dialog[0].w } else { a.dialog[0].ht }
+                let v = a.dialog[0].ui.number_key(k, now, 1, most, 1)
+                if v is .Some(x) { a.dialog_number(f, x) }
+                a.build_dialog()
+            }
+        }
+        0x10 => a.dialog_click(D_CANCEL)
+        _ => return .None
+    }
+    .Some(0)
+}
+fn App.dialog_click(mut a: App, id: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let who = a.dialog[0].who
+    let kind = a.dialog[0].kind
+    match id {
+        D_KEEP => {
+            a.dialog[0].keep = !a.dialog[0].keep
+            a.build_dialog()
+        }
+        D_COLOR => a.todo.push(Todo { kind: M_COLOR, tag: R_BORDER, who, owner: a.dialog[0].h, color: a.dialog[0].color | 0xFF000000 })
+        D_DAYS => {
+            let items: Vec<MenuItem> = []
+            for d in day_choices() { items.push(MenuItem { id: d + 1, text: day_name(d), on: d == a.dialog[0].w }) }
+            a.drop_menu(a.dialog[0].ui, id, R_DELETE_DAYS, 0, move items)
+        }
+        // Chiudere la domanda sulla pulizia vale come confermare i giorni mostrati
+        D_CANCEL => if kind != W_DELETE { a.close_dialog() } else { a.dialog_click(D_OK) }
+        D_OK => {
+            let w = a.dialog[0].w
+            let ht = a.dialog[0].ht
+            let c = a.dialog[0].color
+            a.close_dialog()
+            if kind == W_DELETE {
+                a.cfg.set_auto_delete(w)
+                a.cfg.save()
+                log_info("Pulizia automatica scelta all'avvio: $w giorni")
+                a.cleanup_soon(10000)
+                return
+            }
+            let i = a.editor(who) ?? return
+            if kind == W_SIZE { if size_ok(w, ht) { a.editors[i].sf.resize_to(w, ht) } } else { a.editors[i].sf.border(w, c) }
+            a.ed_sync(i)
+        }
+        _ => {}
+    }
+}
+pub fn App.dialog_reply(mut a: App, r: Reply) needs { Win, Gp, Com, Disk, Sys } {
+    if a.dialog.is_empty() || r.code == 0 { return }
+    if r.tag == R_BORDER { a.dialog[0].color = r.color } else { a.dialog[0].w = r.code - 1 }
+    a.build_dialog()
+}

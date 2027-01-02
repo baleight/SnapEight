@@ -1,0 +1,84 @@
+/// Confronto con SnapEight: gira solo se SNAPCMP indica la cartella coi file scritti dall'originale.
+namespace snap
+
+fn cmp_save(dir: str, name: str, b: Bmp) needs { Win, Gp, Disk } { let _ = write_file(join_path(dir, name), encode_png(b) ?? []) }
+test "compare with the original" {
+    provide { std.Unsafe, Win, Gp, Com, Disk, Sys } {
+        let dir = expand_env("%SNAPCMP%")
+        if dir_exists(dir) {
+            assert gdiplus_start()
+            let src = join_path(dir, "in")
+            let out = join_path(dir, "out")
+            let c = Cache {}
+            let notes = ""
+            for f in list_files(src) {
+                let name = file_name(f.path)
+                if extension(name) != ".png" || name.starts_with("op-") || name.starts_with("stitch-") || name.starts_with("fmt") { continue }
+                let data = read_file(f.path) ?? []
+                let .Some(p) = read_project(data) else {
+                    notes.push("ILLEGGIBILE $name\n")
+                    continue
+                }
+                let s = Surface.new(p.background)
+                s.load_items(p.items, p.step_start)
+                let r = s.render(mut c)
+                cmp_save(out, name, r)
+                let _ = write_file(join_path(join_path(dir, "back"), name), encode_project(r, s.image, s.items, p.step_start) ?? [])
+            }
+            for op in ["op-rotate", "op-rotate-left", "op-resize", "op-resize-up", "op-border", "op-cut"] {
+                let .Some(p) = read_project(read_file(join_path(src, "Mix.png")) ?? []) else { break }
+                let s = Surface.new(p.background)
+                s.load_items(p.items, p.step_start)
+                match op {
+                    "op-rotate" => s.rotate(true),
+                    "op-rotate-left" => s.rotate(false),
+                    "op-resize" => s.resize_to(333, 251),
+                    "op-resize-up" => s.resize_to(901, 777),
+                    "op-border" => s.border(7, 0xFF005AC8),
+                    _ => {
+                        s.cut = .Some(rect(0, 120, 700, 45))
+                        s.cut_vertical = false
+                        s.apply_cut()
+                    }
+                }
+                cmp_save(out, "$op.png", s.render(mut c))
+            }
+            if load_image_file(join_path(src, "Mix.png")) is .Some(mix) {
+                for f in image_formats() { let _ = write_file(join_path(out, "fmt.$f"), encode_image(mix, f, 80) ?? []) }
+            }
+            for name in ["plain", "red", "icon"] {
+                let st = Stitcher {}
+                let ms: f64 = 0.0
+                for k in 0..11 {
+                    let .Some(b) = load_image_file(join_path(join_path(dir, "frames"), "$name-$k.png")) else { break }
+                    let px = Pixels.of(b)
+                    let t = now_ms()
+                    if k == 0 { st = Stitcher.new(px.px, px.w, px.h, 30000, 24) } else { let _ = st.add(px.px, 250, true) }
+                    ms += now_ms() - t
+                }
+                let p = st.compose()
+                notes.push("stitch $name: ${iround(ms.to_f32())} ms h=${p.h}\n")
+                let bmp = Bmp.from_pixels(p.w, p.h, p.px)
+                cmp_save(out, "stitch-$name.png", bmp)
+            }
+            let id = std.hot.box_new_shared<Engine>(Engine {})
+            let models = expand_env("%SNAPBLOOD_MODELS%")
+            for f in list_files(join_path(dir, "ocr")) {
+                if extension(f.path) != ".png" { continue }
+                let .Some(im) = load_image_file(f.path) else { continue }
+                let base = join_path(join_path(dir, "ocr"), file_stem(f.path))
+                for k in 0..3 {
+                    let t = now_ms()
+                    let a = windows_ocr(im, "it-IT")
+                    let t2 = now_ms()
+                    let b = paddle_read(id, im, models, model_for("it-IT"))
+                    notes.push("ocr ${file_stem(f.path)} giro $k: windows ${iround((t2 - t).to_f32())} ms, paddle ${iround((now_ms() - t2).to_f32())} ms ${b.error}\n")
+                    let _ = write_file("$base.win.blood.txt", std.bytes.of_str(lines_text(a.lines)))
+                    let _ = write_file("$base.paddle.blood.txt", std.bytes.of_str(lines_text(b.lines)))
+                }
+            }
+            unload_engine(id)
+            let _ = write_file(join_path(dir, "blood.txt"), std.bytes.of_str(notes))
+        }
+    }
+}

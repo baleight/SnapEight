@@ -1,0 +1,786 @@
+/// Gli oggetti disegnati sopra l'immagine. Un solo tipo per tutti: `kind` dice quale, i campi hanno un significato per tipo.
+/// Le coordinate sono pixel dell'immagine.
+namespace snap
+
+pub struct Item {
+    id: u64 = 0, kind: i32 = T_RECT, r: RectF = RectF {}, st: Style = Style {},
+    /// Linea e freccia: inizio. Fumetto: coda. Numero di passo: puntatore. Lente: centro della zona ingrandita.
+    a: PointF = PointF {},
+    /// Linea e freccia: fine.
+    b: PointF = PointF {},
+    /// Mano libera e spezzata.
+    pts: Vec<PointF> = [],
+    text: str = "",
+    /// Numero di passo: ha il puntatore. Lente: è stata messa. Graffa: capovolta.
+    on: bool = false,
+    /// Il testo è in modifica nella casella sovrapposta: non si disegna.
+    hidden: bool = false,
+    img: Bmp = Bmp {},
+    stamp: str = "",
+}
+
+/// Ciò che serve a un oggetto per disegnarsi: lo sfondo (per evidenziatore e offuscamento) e il prossimo numero di passo.
+pub struct Ctx { bg: Bmp, version: i32 = 0, step: i32 = 1, zoom: f32 = 1.0 }
+
+/// Bitmap già preparate: offuscamenti, emoji e timbri dell'utente.
+pub struct Cache { blurs: Vec<BlurEntry> = [], pictures: Vec<PictureEntry> = [], emoji: Emoji = Emoji {} }
+@derive(Copy, Eq) struct BlurKey { id: u64, area: Rect, mode: i32, size: i32, version: i32 }
+@derive(Copy) struct BlurEntry { key: BlurKey, img: Bmp }
+struct PictureEntry { key: str, img: Bmp }
+pub fn Cache.clear_blurs(mut c: Cache) needs { Gp } {
+    for b in c.blurs { b.img.free() }
+    c.blurs.clear()
+}
+
+pub fn uses(i: Item) -> u32 { kind_uses(i.kind, i.stamp) }
+pub fn kind_uses(kind: i32, stamp: str) -> u32 {
+    match kind {
+        T_RECT => P_LINE | P_FILL | P_THICKNESS | P_SHADOW | P_CORNER,
+        T_ELLIPSE => P_LINE | P_FILL | P_THICKNESS | P_SHADOW,
+        T_LINE | T_FREEHAND | T_BRACE => P_LINE | P_THICKNESS | P_SHADOW,
+        T_ARROW => P_LINE | P_THICKNESS | P_SHADOW | P_ARROW | P_ARROWSHAPE,
+        T_TEXT => P_LINE | P_FILL | P_THICKNESS | P_FONT | P_CORNER | P_EFFECT,
+        T_BUBBLE => P_LINE | P_FILL | P_THICKNESS | P_FONT | P_SHADOW | P_BUBBLE,
+        T_STEP => P_LINE | P_FILL | P_STEP,
+        T_HIGHLIGHT => P_FILL,
+        T_OBFUSCATE => P_OBFUSCATE,
+        T_POLYLINE => P_LINE | P_FILL | P_THICKNESS | P_SHADOW | P_ARROW,
+        T_MAGNIFIER => P_LINE | P_THICKNESS | P_SHADOW | P_MAGNIFY,
+        T_STAMP => if stamp_tintable(stamp) { P_LINE } else { 0 },
+        _ => 0,
+    }
+}
+pub fn Item.is_text(i: Item) -> bool { i.kind == T_TEXT || i.kind == T_BUBBLE }
+pub fn Item.is_line(i: Item) -> bool { i.kind == T_LINE || i.kind == T_ARROW }
+/// Legge lo sfondo invece di disegnarci sopra.
+pub fn Item.reads_background(i: Item) -> bool { i.kind == T_HIGHLIGHT || i.kind == T_OBFUSCATE || i.kind == T_MAGNIFIER }
+
+// ---- aree -----------------------------------------------------------------------------------
+
+fn grow(r: RectF, d: f32) -> RectF { r.inflate(d, d) }
+/// L'area che l'oggetto può sporcare (bordo e ombra compresi).
+pub fn Item.visual(i: Item) -> RectF {
+    let th = i.st.thickness.to_f32()
+    match i.kind {
+        T_LINE | T_ARROW | T_POLYLINE => grow(i.r, th * 5.0 + 10.0),
+        T_BUBBLE => grow(i.r.include(i.a), th + 10.0),
+        T_STEP => if i.on { grow(i.r.include(i.a), 10.0) } else { grow(i.r, 8.0) },
+        T_HIGHLIGHT | T_OBFUSCATE | T_IMAGE => grow(i.r, 2.0),
+        T_MAGNIFIER => grow(if i.on { i.r.join(i.source()) } else { i.r }, th + 10.0),
+        T_STAMP => grow(i.r, 4.0),
+        _ => grow(i.r, th + 8.0),
+    }
+}
+/// L'area che deve restare dentro la tela: l'oggetto e metà del contorno. Vuota per chi lavora solo sullo sfondo.
+pub fn Item.content(i: Item) -> RectF {
+    if i.kind == T_HIGHLIGHT || i.kind == T_OBFUSCATE { return RectF {} }
+    if i.kind == T_IMAGE { return i.r }
+    let half: f32 = if uses(i) & P_THICKNESS != 0 { i.st.thickness.to_f32() / 2.0 } else { 0.0 }
+    let r = grow(i.r.normal(), half)
+    if i.kind == T_BUBBLE || (i.kind == T_STEP && i.on) { r.include(i.a) } else { r }
+}
+fn points_bounds(p: [PointF]) -> RectF {
+    if p.len == 0 { return RectF {} }
+    let l = p[0].x
+    let t = p[0].y
+    let r = l
+    let b = t
+    for q in p {
+        l = fmin(l, q.x)
+        t = fmin(t, q.y)
+        r = fmax(r, q.x)
+        b = fmax(b, q.y)
+    }
+    RectF.ltrb(l, t, r, b)
+}
+pub fn Item.update_bounds(mut i: Item) { if i.pts.len() > 0 { i.r = points_bounds(i.pts) } }
+pub fn Item.set_points(mut i: Item, a: PointF, b: PointF) {
+    i.a = a
+    i.b = b
+    i.r = from_corners(a, b)
+}
+/// Un punto della mano libera; quelli troppo vicini al precedente si saltano.
+pub fn Item.add_point(mut i: Item, p: PointF) {
+    let n = i.pts.len()
+    if n > 0 && distance(i.pts[n - 1], p) < 2.0 { return }
+    i.pts.push(p)
+    i.update_bounds()
+}
+pub fn Item.closed(i: Item) -> bool { alpha_of(i.st.fill) > 0 && i.pts.len() >= 3 }
+
+// Lente
+fn Item.lens_radius(i: Item) -> f32 { fmin(i.r.w, i.r.h) / 2.0 }
+fn Item.source_radius(i: Item) -> f32 { i.lens_radius() / imax(1, i.st.magnify).to_f32() }
+fn around(c: PointF, r: f32) -> RectF { rf(c.x - r, c.y - r, r * 2.0, r * 2.0) }
+fn Item.source(i: Item) -> RectF { around(i.a, i.source_radius()) }
+/// Mette la lente accanto alla zona trascinata, dentro l'immagine se c'è spazio.
+pub fn Item.place(mut i: Item, src0: RectF, w: i32, h: i32) {
+    let src = if src0.w < 5.0 || src0.h < 5.0 { rf(src0.x - 20.0, src0.y - 20.0, 40.0, 40.0) } else { src0 }
+    i.a = src.center()
+    let m = imax(1, i.st.magnify).to_f32()
+    let d = fclamp(fmax(src.w, src.h) * m, 60.0, 360.0)
+    let away = d / 2.0 + d / m / 2.0 + 24.0
+    let dx = away * 0.8
+    let dy = -away * 0.8
+    if i.a.x + dx + d / 2.0 > w.to_f32() && i.a.x - dx - d / 2.0 >= 0.0 { dx = -dx }
+    if i.a.y + dy - d / 2.0 < 0.0 && i.a.y - dy + d / 2.0 <= h.to_f32() { dy = -dy }
+    i.r = rf(i.a.x + dx - d / 2.0, i.a.y + dy - d / 2.0, d, d)
+    i.on = true
+}
+
+// Testo
+pub fn Item.text_area(i: Item) -> RectF {
+    let th = i.st.thickness.to_f32()
+    if i.kind == T_BUBBLE && i.st.bubble == 2 { return i.r.inflate(-(i.r.w * 0.146 + th), -(i.r.h * 0.146 + th)) }
+    i.r.inflate(-(th + 3.0), -(th + 2.0))
+}
+/// Allarga il rettangolo quanto serve per contenere tutto il testo.
+pub fn Item.grow_to_fit(mut i: Item) needs { Win, Gp, Com, Disk } {
+    let b = Bmp.new(1, 1)
+    let g = Gfx.of(b)
+    let f = i.st.make_font()
+    let area = i.text_area()
+    let px = i.r.w - area.w
+    let py = i.r.h - area.h
+    let need = g.measure(if i.text.is_empty() { "X" } else { i.text.clone() }, f, fmax(i.r.w - px, 20.0))
+    i.r.w = fmax(i.r.w, std.f32.ceil(need.x) + px + 2.0)
+    i.r.h = fmax(i.r.h, std.f32.ceil(need.y) + py + 2.0)
+    f.free()
+    g.free()
+    b.free()
+}
+
+// ---- spostamenti e maniglie -----------------------------------------------------------------
+
+pub fn Item.map(mut i: Item, x: Xf) {
+    if i.is_line() {
+        i.set_points(x.at(i.a), x.at(i.b))
+        return
+    }
+    if i.kind == T_FREEHAND || i.kind == T_POLYLINE {
+        for k in 0..i.pts.len() { i.pts[k] = x.at(i.pts[k]) }
+        i.update_bounds()
+        return
+    }
+    i.r = from_corners(x.at(pt(i.r.x, i.r.y)), x.at(pt(i.r.right(), i.r.bottom())))
+    i.a = x.at(i.a)
+}
+pub fn Item.shift(mut i: Item, dx: f32, dy: f32) {
+    if i.is_line() || i.kind == T_FREEHAND || i.kind == T_POLYLINE {
+        i.map(Xf.Shift { dx, dy })
+        return
+    }
+    i.r = i.r.offset(dx, dy)
+    i.a = pt(i.a.x + dx, i.a.y + dy)
+}
+/// Cambia il rettangolo; gli oggetti fatti di punti si riscalano rispetto a `start`.
+pub fn Item.set_bounds(mut i: Item, r: RectF, start: Item) {
+    if i.is_line() {
+        i.set_points(rescale(start.a, start.r, r), rescale(start.b, start.r, r))
+        return
+    }
+    if i.kind == T_FREEHAND || i.kind == T_POLYLINE {
+        let out: Vec<PointF> = []
+        for p in start.pts { out.push(rescale(p, start.r, r)) }
+        i.pts = out
+    }
+    i.r = r
+}
+pub fn Item.handles(i: Item) -> i32 {
+    match i.kind {
+        T_LINE | T_ARROW => 2,
+        T_POLYLINE => i.pts.len().to_i32(),
+        T_BUBBLE => if i.st.bubble != 3 { 9 } else { 8 },
+        T_STEP => 9,
+        T_MAGNIFIER => if i.on { 9 } else { 8 },
+        _ => 8,
+    }
+}
+/// true per le maniglie speciali (coda del fumetto, puntatore, centro della lente), disegnate in giallo.
+pub fn Item.accent_handle(i: Item, n: i32) -> bool { n == 8 && (i.kind == T_BUBBLE || i.kind == T_STEP || i.kind == T_MAGNIFIER) }
+pub fn box_handle(r: RectF, n: i32) -> PointF {
+    let c = r.center()
+    match n {
+        0 => pt(r.x, r.y), 1 => pt(c.x, r.y), 2 => pt(r.right(), r.y), 3 => pt(r.right(), c.y),
+        4 => pt(r.right(), r.bottom()), 5 => pt(c.x, r.bottom()), 6 => pt(r.x, r.bottom()), _ => pt(r.x, c.y),
+    }
+}
+pub fn Item.handle(i: Item, n: i32) -> PointF {
+    if i.is_line() { return if n == 0 { i.a } else { i.b } }
+    if i.kind == T_POLYLINE { return i.pts[n.to_u64()] }
+    if i.accent_handle(n) { return if i.kind == T_STEP && !i.on { i.r.center() } else { i.a } }
+    box_handle(i.r, n)
+}
+/// Sposta una maniglia. `start` è l'oggetto com'era all'inizio del trascinamento.
+pub fn Item.move_handle(mut i: Item, n: i32, start: Item, p: PointF, keep: bool, center: bool) {
+    if i.is_line() {
+        if n == 0 { i.set_points(if keep { snap_angle(start.b, p) } else { p }, start.b) } else { i.set_points(start.a, if keep { snap_angle(start.a, p) } else { p }) }
+        return
+    }
+    if i.kind == T_POLYLINE {
+        // Con Shift il tratto verso il vertice precedente si allinea a multipli di 15°
+        let k = n.to_u64()
+        i.pts[k] = if keep && n > 0 { snap_angle(start.pts[k - 1], p) } else { p }
+        i.update_bounds()
+        return
+    }
+    if i.accent_handle(n) {
+        // Riportare il puntatore del numero di passo dentro la forma lo toglie
+        if i.kind == T_STEP { i.on = !i.r.has(p) }
+        i.a = p
+        return
+    }
+    let locked = keep || i.kind == T_MAGNIFIER || i.kind == T_STAMP
+    i.set_bounds(resize_box(start.r, n, p, locked, center), start)
+}
+
+// ---- disegno --------------------------------------------------------------------------------
+
+/// Ombra sotto una figura piena: 5 passi spostati di 1 px.
+fn drop_shadow(g: Gfx, p: Path) needs { Gp } {
+    let s = g.save()
+    for i in 1..=5u32 {
+        g.shift(1.0, 1.0)
+        g.fill_path(argb(40 - i * 6, 0, 0, 0), p)
+    }
+    g.restore(s)
+}
+/// Estremi della penna: nessuno, tondi, o con le punte della freccia.
+@derive(Copy) struct Ends { round: bool = false, head_end: bool = false, head_start: bool = false }
+fn ended_pen(c: u32, w: f32, e: Ends) -> Pen needs { Gp } {
+    let p = Pen.round(c, w)
+    if e.round { p.caps() }
+    if e.head_end {
+        let cap = 0u64
+        let _ = Gp.arrow_cap(5.0, 4.0, 1, mut cap)
+        let _ = Gp.pen_custom_end(p.h, cap)
+        let _ = Gp.cap_delete(cap)
+    }
+    if e.head_start {
+        let cap = 0u64
+        let _ = Gp.arrow_cap(5.0, 4.0, 1, mut cap)
+        let _ = Gp.pen_custom_start(p.h, cap)
+        let _ = Gp.cap_delete(cap)
+    }
+    p
+}
+fn stroke(g: Gfx, p: Path, s: Style, fill: bool, shadow: bool, e: Ends) needs { Gp } {
+    let th = s.thickness.to_f32()
+    if shadow && s.thickness > 0 {
+        // Ombra: 5 passi spostati di 1 px, con alpha da 100 a 20
+        let st = g.save()
+        for i in 1..=5u32 {
+            g.shift(1.0, 1.0)
+            let pen = ended_pen(argb(120 - i * 20, 0, 0, 0), th, e)
+            g.stroke(pen, p)
+            pen.free()
+        }
+        g.restore(st)
+    }
+    if fill && alpha_of(s.fill) > 0 { g.fill_path(s.fill, p) }
+    if s.thickness > 0 && alpha_of(s.line) > 0 {
+        let pen = ended_pen(s.line, th, e)
+        g.stroke(pen, p)
+        pen.free()
+    }
+}
+
+fn add_string(p: Path, s: str, f: Font, area: RectF, fmt: u64) needs { Gp } {
+    let w = utf16(s)
+    let _ = Gp.path_string(p.h, w, w.len().to_i32(), f.family, f.style, f.px, area, fmt)
+}
+fn draw_text(g: Gfx, text: str, s: Style, area: RectF, color: u32) needs { Win, Gp, Com, Disk } {
+    if text.is_empty() { return }
+    let f = s.make_font()
+    let fmt = text_format(s.halign, s.valign)
+    defer f.free()
+    defer free_format(fmt)
+    if s.effect == 0 {
+        g.hint(HINT_AA_GRID)
+        g.text(text, f, color, area, fmt)
+        g.hint(0)
+        return
+    }
+    // Con un effetto il testo diventa un percorso: si può contornare e ombreggiare
+    let p = Path.new()
+    add_string(p, text, f, area, fmt)
+    let st = g.save()
+    g.smooth(true)
+    match s.effect {
+        1 => {
+            let pen = Pen.round(s.accent, fmax(2.0, f.px * 0.16))
+            g.stroke(pen, p)
+            pen.free()
+        }
+        2 => {
+            let sh = g.save()
+            let step = fmax(1.0, f.px / 24.0)
+            for i in 1..=3u32 {
+                g.shift(step, step)
+                g.fill_path(argb(100 - i * 25, 0, 0, 0), p)
+            }
+            g.restore(sh)
+        }
+        _ => {
+            for k in 0..4i32 {
+                let pen = Pen.round(with_alpha(60, s.accent), fmax(1.0, f.px * 0.07 * (4 - k).to_f32()))
+                g.stroke(pen, p)
+                pen.free()
+            }
+        }
+    }
+    g.fill_path(color, p)
+    g.restore(st)
+    p.free()
+}
+pub fn free_format(f: u64) needs { Gp } { let _ = Gp.format_delete(f) }
+
+/// Il contorno della freccia affusolata o a blocco; vuoto per la freccia classica, disegnata con la penna.
+fn Item.arrow_shape(i: Item) -> Vec<PointF> {
+    if i.kind != T_ARROW || i.st.arrow == 0 { return [] }
+    let t = imax(1, i.st.thickness).to_f32()
+    let he = i.st.heads == 1 || i.st.heads == 3
+    let hs = i.st.heads == 2 || i.st.heads == 3
+    if i.st.arrow == 2 {
+        let body = fmax(2.0, t * 1.4)
+        let half = body * 2.3
+        return arrow_polygon(i.a, i.b, body, body, half, half * 1.5, hs, he)
+    }
+    // Affusolata: sottile in partenza, larga verso la punta
+    let thin = fmax(0.5, t * 0.15)
+    let wide_ = fmax(1.5, t * 0.7)
+    let head = fmax(5.0, t * 2.4)
+    let length = fmax(9.0, t * 4.5)
+    if hs && !he { return arrow_polygon(i.b, i.a, thin, wide_, head, length, false, true) }
+    arrow_polygon(i.a, i.b, if hs { wide_ } else { thin }, wide_, head, length, hs, he)
+}
+fn Item.ends(i: Item) -> Ends {
+    match i.kind {
+        T_LINE | T_FREEHAND | T_BRACE => Ends { round: true },
+        T_ARROW => Ends { round: true, head_end: i.st.heads == 1 || i.st.heads == 3, head_start: i.st.heads == 2 || i.st.heads == 3 },
+        T_POLYLINE => if i.closed() { Ends { round: true } } else { Ends { round: true, head_end: i.st.heads == 1 || i.st.heads == 3, head_start: i.st.heads == 2 || i.st.heads == 3 } },
+        _ => Ends {},
+    }
+}
+fn brace_point(r: RectF, vertical: bool, flip: bool, depth: f32, u: f32, v0: f32) -> PointF {
+    let v = if flip { depth - v0 } else { v0 }
+    if vertical { pt(r.x + v, r.y + u) } else { pt(r.x + u, r.y + v) }
+}
+/// Il percorso degli oggetti fatti di una sola figura.
+fn Item.path(i: Item) -> Path needs { Gp } {
+    match i.kind {
+        T_RECT | T_TEXT => Path.rounded(i.r, i.st.corner.to_f32()),
+        T_BUBBLE if i.st.bubble != 2 => Path.rounded(i.r, match i.st.bubble { 1 => 0.0, 3 => 4.0, _ => 12.0 }),
+        T_ELLIPSE | T_BUBBLE => {
+            let p = Path.new()
+            if i.r.w >= 0.5 && i.r.h >= 0.5 { p.ellipse(i.r) }
+            p
+        }
+        T_LINE | T_ARROW => {
+            let p = Path.new()
+            p.line(i.a, i.b)
+            p
+        }
+        T_FREEHAND => {
+            let p = Path.new()
+            let n = i.pts.len()
+            if n == 1 { p.line(i.pts[0], pt(i.pts[0].x + 0.1, i.pts[0].y)) } else if n == 2 { p.line(i.pts[0], i.pts[1]) } else if n > 2 {
+                let _ = Gp.path_curve(p.h, i.pts, n.to_i32(), 0.5)
+            }
+            p
+        }
+        T_POLYLINE => {
+            let p = Path.new()
+            if i.closed() { p.polygon(i.pts) } else if i.pts.len() >= 2 { let _ = Gp.path_lines(p.h, i.pts, i.pts.len().to_i32()) }
+            p
+        }
+        T_BRACE => {
+            let vert = i.r.h >= i.r.w
+            let len = if vert { i.r.h } else { i.r.w }
+            let d = if vert { i.r.w } else { i.r.h }
+            let m = d / 2.0
+            let c = fmin(m, len / 4.0)
+            let mid = len / 2.0
+            let p = Path.new()
+            // u corre lungo la graffa, v va dal lato aperto (0) alla punta (d)
+            let uv: [(f32, f32); 16] = [
+                (0.0, 0.0), (0.0, m), (0.0, m), (c, m), (mid - c, m), (mid, m), (mid, m), (mid, d),
+                (mid, d), (mid, m), (mid, m), (mid + c, m), (len - c, m), (len, m), (len, m), (len, 0.0),
+            ]
+            let q: [PointF; 16] = [PointF {}; 16]
+            for k in 0..16u64 { q[k] = brace_point(i.r, vert, i.on, d, uv[k].0, uv[k].1) }
+            p.bezier(q[0], q[1], q[2], q[3])
+            p.line(q[3], q[4])
+            p.bezier(q[4], q[5], q[6], q[7])
+            p.bezier(q[8], q[9], q[10], q[11])
+            p.line(q[11], q[12])
+            p.bezier(q[12], q[13], q[14], q[15])
+            p
+        }
+        _ => Path.new(),
+    }
+}
+/// La coda del fumetto, se c'è ed esce dal corpo.
+fn Item.tail(i: Item) -> Option<Path> needs { Gp } {
+    if i.kind != T_BUBBLE || i.st.bubble == 3 || i.r.has(i.a) { return .None }
+    let c = i.r.center()
+    let dx = i.a.x - c.x
+    let dy = i.a.y - c.y
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len < 1.0 { return .None }
+    let half = fmin(i.r.w, i.r.h) / 5.0
+    let nx = -dy / len * half
+    let ny = dx / len * half
+    let p = Path.new()
+    p.polygon([pt(c.x + nx, c.y + ny), i.a, pt(c.x - nx, c.y - ny)])
+    .Some(p)
+}
+
+/// L'etichetta del passo n: 1, 2, 3… oppure A, B, … Z, AA, AB…
+pub fn step_label(n0: i32, format: i32) -> str {
+    if format == 0 || n0 <= 0 { return "$n0" }
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let n = n0
+    let out = ""
+    while n > 0 {
+        let k = ((n - 1) % 26).to_u64()
+        out = "${letters[k..k + 1]}$out"
+        n = (n - 1) / 26
+    }
+    out
+}
+
+fn draw_centered(g: Gfx, s: str, face: str, bold: bool, area: RectF, color: u32, px: f32) needs { Win, Gp, Com, Disk } {
+    let f = Font.new(face, px, bold, false)
+    let fmt = text_format(1, 1)
+    g.text(s, f, color, area, fmt)
+    free_format(fmt)
+    f.free()
+}
+
+fn Item.draw_step(i: Item, g: Gfx, number: i32) needs { Win, Gp, Com, Disk } {
+    if i.r.w < 1.0 || i.r.h < 1.0 { return }
+    let size = fmin(i.r.w, i.r.h)
+    if i.on && !i.r.has(i.a) {
+        let pen = Pen.new(i.st.fill, fmax(2.0, size * 0.1))
+        pen.caps()
+        g.line(pen, i.r.center(), i.a)
+        pen.free()
+        g.disc(i.st.fill, around(i.a, fmax(2.5, size * 0.13)))
+    }
+    let area = i.r
+    match i.st.step {
+        0 => { g.disc(i.st.fill, i.r) }
+        1 => {
+            let p = Path.rounded(i.r, size * 0.22)
+            g.fill_path(i.st.fill, p)
+            p.free()
+        }
+        2 => {
+            // La testa del segnaposto: un cerchio in alto, con la punta in basso al centro
+            let d = fmin(i.r.w, i.r.h * 0.78)
+            area = rf(i.r.x + (i.r.w - d) / 2.0, i.r.y, d, d)
+            let p = pin_path(area, pt(i.r.x + i.r.w / 2.0, i.r.bottom()))
+            g.fill_path(i.st.fill, p)
+            p.free()
+        }
+        _ => {}
+    }
+    let label = step_label(number, i.st.format)
+    let z: f32 = if i.st.step == 3 { 0.8 } else { 0.52 }
+    if label.len() == 2 { z = z * 0.85 } else if label.len() > 2 { z = z * 0.68 }
+    let f = Font.new("Segoe UI", fmax(4.0, fmin(area.w, area.h) * z), true, false)
+    let fmt = text_format(1, 1)
+    if i.st.step == 3 {
+        // Solo il numero, nel colore di riempimento, con un contorno nel colore del testo
+        let p = Path.new()
+        add_string(p, label, f, area, fmt)
+        let pen = Pen.round(i.st.line, fmax(1.5, f.px * 0.14))
+        g.stroke(pen, p)
+        pen.free()
+        g.fill_path(i.st.fill, p)
+        p.free()
+    } else {
+        g.hint(HINT_AA_GRID)
+        g.text(label, f, i.st.line, area, fmt)
+        g.hint(0)
+    }
+    free_format(fmt)
+    f.free()
+}
+/// Segnaposto: il cerchio `head` unito al triangolo che scende fino a `tip`.
+fn pin_path(head: RectF, tip: PointF) -> Path needs { Gp } {
+    let p = Path.new()
+    p.winding()
+    p.ellipse(head)
+    let r = head.w / 2.0
+    let c = pt(head.x + r, head.y + r)
+    let d = distance(c, tip)
+    if d > r + 0.5 {
+        let dir = std.f32.atan2(tip.y - c.y, tip.x - c.x)
+        let spread = std.f32.acos(r / d)
+        p.polygon([on_circle(c, r, dir + spread), tip, on_circle(c, r, dir - spread)])
+    }
+    p
+}
+
+fn Item.draw_magnifier(i: Item, g: Gfx, c: Ctx) needs { Gp } {
+    if !i.on || i.r.w < 2.0 || i.r.h < 2.0 { return }
+    let lens = around(i.r.center(), i.lens_radius())
+    let src = i.source()
+    let a = alpha_of(i.st.line)
+    // Cono tra la zona e la lente
+    if circle_tangents(i.a, i.source_radius(), i.r.center(), i.lens_radius()) is .Some(q) {
+        let cone = Path.new()
+        cone.polygon([q[0], q[1], q[2], q[3]])
+        g.fill_path(with_alpha(std.num.min(50, a), i.st.line), cone)
+        cone.free()
+        let pen = Pen.new(with_alpha(std.num.min(170, a), i.st.line), 1.0)
+        g.line(pen, q[0], q[1])
+        g.line(pen, q[3], q[2])
+        pen.free()
+    }
+    let sp = Pen.new(i.st.line, fmax(1.0, i.st.thickness.to_f32() / 2.0))
+    g.ring(sp, src)
+    sp.free()
+    let circle = Path.new()
+    circle.ellipse(lens)
+    if i.st.shadow { drop_shadow(g, circle) }
+    let st = g.save()
+    g.clip_path(circle)
+    g.disc(WHITE, lens)
+    g.interp(if i.st.magnify >= 3 { INTERP_NEAREST } else { INTERP_BICUBIC })
+    g.pixel(PIXEL_HALF)
+    g.part(c.bg, lens, src, 0)
+    g.restore(st)
+    circle.free()
+    if i.st.thickness > 0 {
+        let pen = Pen.new(i.st.line, i.st.thickness.to_f32())
+        g.ring(pen, lens)
+        pen.free()
+    }
+}
+
+/// Moltiplica i colori dello sfondo per il colore scelto: il nero del testo resta nero.
+fn Item.draw_highlight(i: Item, g: Gfx, c: Ctx) needs { Gp } {
+    let area = i.r.round().cross(c.bg.full())
+    if area.empty() { return }
+    let m = GpMatrix { m: [0.0; 25] }
+    m.m[0] = red_of(i.st.fill).to_f32() / 255.0
+    m.m[6] = green_of(i.st.fill).to_f32() / 255.0
+    m.m[12] = blue_of(i.st.fill).to_f32() / 255.0
+    m.m[18] = 1.0
+    m.m[24] = 1.0
+    let attr = 0u64
+    let _ = Gp.attr(mut attr)
+    let _ = Gp.attr_matrix(attr, 0, 1, m, 0, 0)
+    g.pixel(PIXEL_HALF)
+    g.part(c.bg, area.f(), area.f(), attr)
+    g.pixel(PIXEL_DEFAULT)
+    let _ = Gp.attr_delete(attr)
+}
+fn Item.draw_obfuscate(i: Item, g: Gfx, c: Ctx, mut cache: Cache) needs { Gp } {
+    let area = i.r.round().cross(c.bg.full())
+    if area.empty() { return }
+    let size = if i.st.mode == 0 { imax(2, i.st.pixel) } else { imax(1, i.st.blur) }
+    let key = BlurKey { id: i.id, area, mode: i.st.mode, size, version: c.version }
+    let img = Bmp {}
+    let at = cache.blurs.len()
+    for k in 0..cache.blurs.len() { if cache.blurs[k].key.id == i.id { at = k } }
+    if at < cache.blurs.len() && cache.blurs[at].key == key { img = cache.blurs[at].img } else {
+        img = if i.st.mode == 0 { pixelate(c.bg, area, size) } else { blur_image(c.bg, area, size) }
+        if at < cache.blurs.len() {
+            cache.blurs[at].img.free()
+            cache.blurs[at] = BlurEntry { key, img }
+        } else { cache.blurs.push(BlurEntry { key, img }) }
+    }
+    g.pixel(PIXEL_HALF)
+    g.part(img, area.f(), rect(0, 0, area.w, area.h).f(), 0)
+    g.pixel(PIXEL_DEFAULT)
+}
+fn Item.draw_bubble(i: Item, g: Gfx) needs { Win, Gp, Com, Disk } {
+    let body = i.path()
+    let tail = i.tail()
+    let th = i.st.shadow
+    // Coda e corpo si disegnano come una sola figura: prima i bordi, poi i riempimenti che coprono il tratto in comune
+    if i.st.shadow && alpha_of(i.st.fill) > 0 {
+        th = false
+        let q = 0u64
+        let _ = Gp.path_clone(body.h, mut q)
+        if tail is .Some(tp) { let _ = Gp.path_path(q, tp.h, 0) }
+        let whole = Path { h: q }
+        whole.winding()
+        drop_shadow(g, whole)
+        whole.free()
+    }
+    if tail is .Some(tp) { stroke(g, tp, i.st, false, th, Ends {}) }
+    stroke(g, body, i.st, false, th, Ends {})
+    if alpha_of(i.st.fill) > 0 {
+        g.fill_path(i.st.fill, body)
+        if tail is .Some(tp) { g.fill_path(i.st.fill, tp) }
+    }
+    if tail is .Some(tp) { tp.free() }
+    body.free()
+    if !i.hidden { draw_text(g, i.text, i.st, i.text_area(), i.st.line) }
+}
+
+pub fn Item.draw(i: Item, g: Gfx, mut c: Ctx, mut cache: Cache) needs { Win, Gp, Com, Disk } {
+    match i.kind {
+        T_STEP => {
+            let n = c.step
+            c.step += 1
+            i.draw_step(g, n)
+            return
+        }
+        T_HIGHLIGHT => { return i.draw_highlight(g, c) }
+        T_OBFUSCATE => { return i.draw_obfuscate(g, c, mut cache) }
+        T_MAGNIFIER => { return i.draw_magnifier(g, c) }
+        T_BUBBLE => { return i.draw_bubble(g) }
+        T_STAMP => { return draw_stamp(g, i.stamp, i.r, i.st.line, c.zoom, mut cache) }
+        T_IMAGE => {
+            if i.r.w < 1.0 || i.r.h < 1.0 { return }
+            let st = g.save()
+            g.interp(INTERP_BICUBIC)
+            g.image(i.img, i.r)
+            g.restore(st)
+            return
+        }
+        T_LINE | T_ARROW => {
+            if i.a == i.b { return }
+            let shape = i.arrow_shape()
+            if shape.len() > 2 {
+                let p = Path.new()
+                p.polygon(shape)
+                if i.st.shadow { drop_shadow(g, p) }
+                g.fill_path(i.st.line, p)
+                p.free()
+                return
+            }
+        }
+        T_ELLIPSE => { if i.r.w < 0.5 || i.r.h < 0.5 { return } }
+        T_BRACE => { if i.r.w < 1.0 || i.r.h < 1.0 { return } }
+        T_FREEHAND => { if i.pts.is_empty() { return } }
+        T_POLYLINE => { if i.pts.len() < 2 { return } }
+        _ => {}
+    }
+    let p = i.path()
+    let fill = i.kind == T_RECT || i.kind == T_TEXT || i.kind == T_ELLIPSE || (i.kind == T_POLYLINE && i.closed())
+    stroke(g, p, i.st, fill, i.st.shadow, i.ends())
+    p.free()
+    if i.kind == T_TEXT && !i.hidden { draw_text(g, i.text, i.st, i.text_area(), i.st.line) }
+}
+
+pub fn Item.hit(i: Item, p: PointF, tol0: f32) -> bool needs { Gp } {
+    let tol = tol0
+    let fill = false
+    match i.kind {
+        T_RECT => { fill = true }
+        T_ELLIPSE => {
+            if i.r.w < 0.5 || i.r.h < 0.5 { return false }
+            fill = true
+        }
+        T_LINE | T_ARROW => {
+            if i.a == i.b { return false }
+            let shape = i.arrow_shape()
+            if shape.len() > 2 {
+                let q = Path.new()
+                q.polygon(shape)
+                let inside = q.has(p)
+                q.free()
+                if inside { return true }
+            }
+            tol += 2.0
+        }
+        T_FREEHAND => {
+            if i.pts.is_empty() { return false }
+            tol += 2.0
+        }
+        T_POLYLINE => {
+            if i.pts.len() < 2 { return false }
+            fill = i.closed()
+            tol += 2.0
+        }
+        T_BRACE => {
+            if i.r.w < 1.0 || i.r.h < 1.0 { return false }
+            tol += 2.0
+        }
+        T_MAGNIFIER if i.on => {
+            let q = Path.new()
+            q.ellipse(grow(around(i.r.center(), i.lens_radius()), tol))
+            let inside = q.has(p)
+            q.free()
+            return inside || distance(p, i.a) <= i.source_radius() + tol
+        }
+        _ => {
+            if grow(i.r, tol).has(p) { return true }
+            if i.kind == T_BUBBLE {
+                let .Some(tp) = i.tail() else { return false }
+                let inside = tp.has(p)
+                tp.free()
+                return inside
+            }
+            if i.kind == T_STEP && i.on && !i.r.has(i.a) {
+                let q = Path.new()
+                q.line(i.r.center(), i.a)
+                let inside = q.outline_has(p, fmax(4.0, fmin(i.r.w, i.r.h) * 0.26) + tol * 2.0)
+                q.free()
+                return inside
+            }
+            return false
+        }
+    }
+    let q = i.path()
+    let inside = (fill && alpha_of(i.st.fill) > 0 && q.has(p)) || q.outline_has(p, imax(1, i.st.thickness).to_f32() + tol * 2.0)
+    q.free()
+    inside
+}
+
+test "step labels" {
+    assert step_label(1, 0) == "1" && step_label(26, 1) == "Z" && step_label(27, 1) == "AA" && step_label(0, 1) == "0"
+}
+test "objects move resize and hit" {
+    provide { std.Unsafe, Win, Gp, Com, Disk } {
+        assert gdiplus_start()
+        let line = Item { kind: T_ARROW }
+        line.set_points(pt(0.0, 0.0), pt(100.0, 0.0))
+        assert line.hit(pt(50.0, 2.0), 1.0) && !line.hit(pt(50.0, 20.0), 1.0)
+        line.shift(5.0, 5.0)
+        assert line.a == pt(5.0, 5.0) && line.r.w == 100.0
+        let box_ = Item { kind: T_RECT, r: rf(0.0, 0.0, 50.0, 50.0) }
+        assert !box_.hit(pt(25.0, 25.0), 1.0) && box_.hit(pt(0.0, 25.0), 1.0)
+        box_.st.fill = RED
+        assert box_.hit(pt(25.0, 25.0), 1.0)
+        let b = Item { kind: T_BUBBLE, r: rf(0.0, 0.0, 50.0, 50.0), a: pt(25.0, 100.0), st: default_style(T_BUBBLE) }
+        assert b.hit(pt(25.0, 70.0), 0.0) && b.content().bottom() >= 100.0
+        let m = Item { kind: T_MAGNIFIER, st: default_style(T_MAGNIFIER) }
+        m.place(rf(100.0, 100.0, 40.0, 40.0), 400, 400)
+        assert m.on && m.r.w == 80.0 && m.a == pt(120.0, 120.0)
+    }
+}
+test "every tool draws something" {
+    provide { std.Unsafe, Win, Gp, Com, Disk } {
+        assert gdiplus_start()
+        let bg = gradient(200, 160)
+        let cache = Cache {}
+        for kind in 1..TOOL_COUNT {
+            if kind == T_CROP || kind == T_CUTOUT { continue }
+            let i = Item { id: kind.to_u64(), kind, st: default_style(kind), r: rf(30.0, 30.0, 90.0, 60.0), a: pt(30.0, 30.0), b: pt(120.0, 90.0), text: "Ciao", stamp: "v:ok", img: bg }
+            if kind == T_BUBBLE { i.a = pt(40.0, 130.0) }
+            if kind == T_MAGNIFIER { i.on = true }
+            if kind == T_FREEHAND || kind == T_POLYLINE { i.pts = [pt(30.0, 30.0), pt(80.0, 90.0), pt(120.0, 40.0)] }
+            let out = bg.dup()
+            let g = Gfx.of(out)
+            g.smooth(true)
+            let c = Ctx { bg }
+            i.draw(g, mut c, mut cache)
+            g.free()
+            let a = bg.pixels()
+            let b = out.pixels()
+            let changed: u64 = 0
+            for k in 0..a.len() { if a[k] != b[k] { changed += 1 } }
+            if changed < 50 { dbg(kind) }
+            assert changed >= 50
+            out.free()
+        }
+    }
+}

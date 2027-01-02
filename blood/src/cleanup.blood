@@ -1,0 +1,70 @@
+/// Pulizia automatica della cartella catture: le immagini più vecchie dei giorni scelti vanno nel Cestino.
+/// Solo i file della cartella (non le sottocartelle) e mai in cartelle condivise con altro.
+namespace snap
+
+/// Le scelte offerte; 0 = mai.
+pub fn day_choices() -> Vec<i32> { [0, 7, 14, 30, 60, 90] }
+pub fn day_name(days: i32) -> str needs { Win } { if days <= 0 { t("settings.autoDeleteNever") } else { tf("settings.autoDeleteDays", ["$days"]) } }
+fn is_capture(path: str) -> bool { is_image_file(path) || extension(path) == ".pdf" }
+
+pub fn find_expired(folder: str, days: i32, now: u64) -> Vec<str> needs { Disk } {
+    let out: Vec<str> = []
+    if days <= 0 || !dir_exists(folder) { return out }
+    let limit = now - days.to_u64() * TICKS_PER_DAY
+    for f in list_files(folder) { if is_capture(f.name) && f.written < limit { out.push(f.path.clone()) } }
+    out
+}
+pub fn is_safe_folder(folder: str) -> bool needs { Win, Disk } {
+    let full = trim_slash(full_path(folder))
+    if full.len() <= 3 || is_network_path(full) { return false }
+    let profile = known_folder(0x28)
+    let pictures = known_folder(0x27)
+    let shared: Vec<str> = [profile.clone(), pictures.clone(), join_path(pictures, "Screenshots"), join_path(profile, "Downloads")]
+    for id in [0x10i32, 5, 0x0e, 0x0d, 0x36, 0x19, 0x24, 0x26, 0x2a] { shared.push(known_folder(id)) }
+    for s in shared { if !s.is_empty() && same_path(s, full) { return false } }
+    true
+}
+/// Manda nel Cestino le catture scadute; restituisce quante. Non fa nulla finché l'utente non ha scelto.
+pub fn run_cleanup(c: Config) -> i32 needs { Win, Disk, Sys } {
+    if !c.s.auto_delete_asked || c.s.auto_delete_days <= 0 { return 0 }
+    let folder = c.output()
+    if !is_safe_folder(folder) {
+        log_warn("Pulizia automatica saltata: la cartella catture è condivisa con altri file ($folder)")
+        return 0
+    }
+    let files = find_expired(folder, c.s.auto_delete_days, now_ticks())
+    if files.is_empty() { return 0 }
+    let ok = recycle(files)
+    log_info("Pulizia automatica: ${files.len()} catture più vecchie di ${c.s.auto_delete_days} giorni nel Cestino${if ok { "" } else { " (con errori)" }}")
+    files.len().to_i32()
+}
+/// Il nome che il modello predefinito dà alle catture: 2026-12-14_153012…
+pub fn default_capture_name(n: str) -> bool {
+    let shape = "dddd-dd-dd_dddddd"
+    if n.len() < shape.len() { return false }
+    for i in 0..shape.len() {
+        let b = n.byte(i)
+        if shape.byte(i) == 100 { if b < 48 || b > 57 { return false } } else if b != shape.byte(i) { return false }
+    }
+    true
+}
+
+test "cleanup finds only old images and never touches shared folders" {
+    provide { Win, Disk, Sys } {
+        let dir = join_path(temp_folder(), "snapblood-test-cleanup")
+        assert make_dirs(join_path(dir, "sotto"))
+        for n in ["a.png", "b.pdf", "note.txt"] { assert write_file(join_path(dir, n), [1]) }
+        let later = now_ticks() + 40 * TICKS_PER_DAY
+        assert find_expired(dir, 30, later).len() == 2 && find_expired(dir, 60, later).is_empty() && find_expired(dir, 0, later).is_empty()
+        let c = Config {}
+        c.s.output_folder = dir.clone()
+        assert run_cleanup(c) == 0 && file_exists(join_path(dir, "a.png"))
+        for id in [0x27i32, 0x10, 5, 0x28] { assert !is_safe_folder(known_folder(id)) }
+        assert !is_safe_folder("${known_folder(0x27)}\\") && !is_safe_folder("C:\\") && !is_safe_folder("\\\\server\\share\\x")
+        assert is_safe_folder(dir) && is_safe_folder(default_output_folder())
+        assert default_capture_name("2026-12-14_153012_x.png") && !default_capture_name("Screenshot 1.png")
+        for n in ["a.png", "b.pdf", "note.txt"] { let _ = delete_file(join_path(dir, n)) }
+        let _ = Disk.remove_dir(wide(join_path(dir, "sotto")))
+        let _ = Disk.remove_dir(wide(dir))
+    }
+}

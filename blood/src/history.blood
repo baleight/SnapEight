@@ -1,0 +1,650 @@
+/// Lo storico delle catture: pannello in basso a destra con le immagini della cartella, dalla più recente, e le miniature.
+namespace snap
+
+const MAX_FILES: u64 = 500
+const H_SETTINGS: i32 = 1
+const H_CLOSE: i32 = 2
+const H_FOLDER: i32 = 3
+pub const R_HIST_MENU: i32 = 60
+pub const R_HIST_DELETE: i32 = 61
+pub const R_HIST_DRAG: i32 = 62
+pub const R_HIST_SLIDE: i32 = 63
+/// Chi ha chiesto un salvataggio: lo storico (un'immagine incollata).
+pub const HISTORY_WHO: i64 = 4000000000
+
+struct Thumb { path: str, written: u64, img: Bmp }
+pub struct Hist {
+    h: u64 = 0, list: u64 = 0, ui: Ui = Ui {}, back: Dib = Dib {}, folder: str = "", files: Vec<FileInfo> = [], sel: Vec<bool> = [], at: i32 = -1, anchor: i32 = 0,
+    scroll: i32 = 0, thumbs: Vec<Thumb> = [], loading: bool = false, ready: bool = false, hot: i32 = -1, action: i32 = 0, tracking: bool = false,
+    /// Una finestra di dialogo è aperta: il pannello non si chiude perdendo il fuoco.
+    busy: bool = false, dragging: bool = false, importing: bool = false, press: Option<Point> = .None, pressed: i32 = -1, stamp: u64 = 0, failed: Vec<str> = [],
+}
+
+fn Hist.row_h(h: Hist) -> i32 { h.ui.u(72) }
+fn Hist.selected(h: Hist) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..h.sel.len() { if h.sel[i] { out.push(i) } }
+    out
+}
+fn Hist.paths(h: Hist) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in h.selected() { out.push(h.files[i].path.clone()) }
+    out
+}
+
+pub fn App.show_history(mut a: App, select: str) needs { Win, Gp, Com, Disk, Sys } {
+    // Il clic sull'icona toglie il fuoco al pannello aperto e lo chiude: non va riaperto subito
+    if select.is_empty() && a.hist.is_empty() && now_ms() - a.hist_closed < 400.0 { return }
+    if !a.hist.is_empty() {
+        if !select.is_empty() { a.hist_reload([select.clone()]) }
+        let _ = Win.set_foreground(a.hist[0].h)
+        let _ = Win.set_focus(a.hist[0].h)
+        return
+    }
+    let area = work_area_at(cursor_position())
+    let h = make_window(t("history.title"), 0x82000000, 0x80088, rect(area.x, area.y, 10, 10), 0, a.id)
+    let e = Hist { h, ui: Ui.new(h, a.pal) }
+    let d = e.ui.dpi
+    let margin = 12 * d / 96
+    let w = imin(380 * d / 96, area.w)
+    let ht = imin(640 * d / 96, area.h - margin)
+    let to = area.bottom() - ht - margin
+    let from = to + 96 * d / 96
+    let _ = Win.set_layered(h, 0, 0, 2)
+    style_window(h, a.pal, true)
+    let _ = Win.set_window_pos(h, -1, area.right() - w - margin, from, w, ht, 0x10)
+    e.list = Win.create_window(0, wide(APP_CLASS), wide(""), 0x50200000, 1, 52 * d / 96, w - 2, ht - 92 * d / 96, h, 0, Win.module(0), 0)
+    let _ = Win.set_window_ptr(e.list, -21, a.id.to_i64())
+    if a.pal.dark { let _ = Win.window_theme(e.list, wide("DarkMode_Explorer"), 0) }
+    Win.accept_files(h, 1)
+    a.hist.push(move e)
+    let first: Vec<str> = []
+    if !select.is_empty() { first.push(select.clone()) }
+    a.hist_reload(first)
+    let _ = Win.show_window(h, 5)
+    let _ = Win.set_foreground(h)
+    let _ = Win.set_focus(h)
+    // Sale di poco mentre sfuma; le miniature aspettano, per non rubarle tempo
+    a.todo.push(Todo { kind: M_SLIDE, tag: R_HIST_SLIDE, owner: h, at: .Some(Point { x: area.right() - w - margin, y: from }), color: to.to_u32() })
+    let _ = Win.set_timer(h, 1, 1000, 0)
+}
+pub fn App.close_history(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist.is_empty() { return }
+    if !a.prefs.is_empty() && a.prefs[0].host == a.hist[0].h { a.close_prefs(false) }
+    let e = move (a.hist.pop() ?? return)
+    a.hint("")
+    a.hist_closed = now_ms()
+    let _ = Win.set_window_ptr(e.list, -21, 0)
+    let _ = Win.set_window_ptr(e.h, -21, 0)
+    let _ = Win.destroy_window(e.h)
+    for th in e.thumbs { th.img.free() }
+    if e.back.dc != 0 { e.back.free() }
+    e.ui.free()
+    a.trim_soon()
+}
+fn App.in_settings(a: App) -> bool { !a.hist.is_empty() && !a.prefs.is_empty() && a.prefs[0].host == a.hist[0].h }
+
+fn size_text(n: u64) -> str {
+    if n < 1048576 { return "${std.num.max(1, n / 1024)} KB" }
+    let tenths = (n * 10 + 524288) / 1048576
+    "${tenths / 10},${tenths % 10} MB"
+}
+/// Data breve e ora, col formato di Windows.
+fn when_text(ticks: u64) -> str needs { Win, Gp, Com, Disk, Sys } {
+    let s = local_of(ticks)
+    let d: Vec<u16> = Vec.filled(64, 0)
+    let h: Vec<u16> = Vec.filled(64, 0)
+    let _ = Win.date_text(0x400, 1, s, 0, mut d, 64)
+    let _ = Win.time_text(0x400, 2, s, 0, mut h, 64)
+    "${from_utf16(d)} ${from_utf16(h)}"
+}
+
+/// Rilegge la cartella; `select`: i file da selezionare al posto della selezione attuale.
+pub fn App.hist_reload(mut a: App, select: [str]) needs { Win, Gp, Com, Disk, Sys } {
+    let from = now_ms()
+    let folder = a.cfg.output()
+    if !same_path(folder, a.hist[0].folder) {
+        for th in a.hist[0].thumbs { th.img.free() }
+        a.hist[0].thumbs = []
+        a.hist[0].folder = folder.clone()
+    }
+    let keep = if select.len > 0 { select.to_vec() } else { a.hist[0].paths() }
+    let files: Vec<FileInfo> = []
+    for f in list_files(folder) { if is_image_file(f.name) { files.push(f.clone()) } }
+    a.hist[0].stamp = folder_stamp(files)
+    files.sort_by { x, y => y.written.cmp(x.written) }
+    while files.len() > MAX_FILES { let _ = files.pop() ?? break }
+    let sel: Vec<bool> = []
+    let at: i32 = -1
+    for i in 0..files.len() {
+        let on = false
+        for k in keep { if same_path(k, files[i].path) { on = true } }
+        if on && at < 0 { at = i.to_i32() }
+        sel.push(on)
+    }
+    a.hist[0].files = files
+    a.hist[0].sel = sel
+    a.hist[0].at = at
+    a.hist[0].anchor = imax(0, at)
+    a.hist[0].hot = -1
+    a.hist[0].action = 0
+    a.hist_layout()
+    if select.len > 0 { a.hist_reveal() }
+    log_info("Storico: ${a.hist[0].files.len()} file in ${iround((now_ms() - from).to_f32())} ms")
+    a.hist_thumbs()
+}
+/// Un numero che cambia quando cambia qualcosa nella cartella.
+fn folder_stamp(files: [FileInfo]) -> u64 {
+    let n: u64 = files.len
+    for f in files { n = (n ^ f.written ^ (f.size << 1)) * 31 % 1000000007 + f.name.len() }
+    n
+}
+/// Ogni secondo, mentre il pannello è aperto: se la cartella è cambiata si ricarica.
+fn App.hist_watch(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.in_settings() || a.hist[0].dragging { return }
+    let files: Vec<FileInfo> = []
+    for f in list_files(a.cfg.output()) { if is_image_file(f.name) { files.push(f.clone()) } }
+    if folder_stamp(files) != a.hist[0].stamp || !same_path(a.cfg.output(), a.hist[0].folder) {
+        a.hist[0].failed = []
+        a.hist_reload([])
+    }
+}
+/// Prepara in un altro thread le miniature delle righe in vista (e di una pagina intorno) che mancano.
+fn App.hist_thumbs(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist.is_empty() || a.hist[0].loading || !a.hist[0].ready { return }
+    let row = a.hist[0].row_h()
+    let page = client_rect(a.hist[0].list).h / row + 1
+    let first = a.hist[0].scroll / row
+    let j = Job { kind: J_THUMBS, hwnd: a.main, n: a.hist[0].ui.u(80), m: a.hist[0].ui.u(52) }
+    for i in imax(0, first - page)..imin(a.hist[0].files.len().to_i32(), first + 2 * page) {
+        let f = a.hist[0].files[i.to_u64()].clone()
+        let have = a.hist[0].failed.contains(f.path)
+        for th in a.hist[0].thumbs { if th.path == f.path && th.written == f.written { have = true } }
+        if !have && j.list.len() < 8 {
+            j.list.push(f.path.clone())
+            j.times.push(f.written)
+        }
+    }
+    if j.list.is_empty() { return }
+    a.hist[0].loading = start_job(move j)
+}
+pub fn App.hist_thumbs_done(mut a: App, j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist.is_empty() {
+        for b in j.imgs { b.free() }
+        return
+    }
+    a.hist[0].loading = false
+    for i in 0..j.list.len() {
+        // Spesso è un file ancora in scrittura: quando cambia si riprova
+        if !j.imgs[i].ok() {
+            a.hist[0].failed.push(j.list[i].clone())
+            continue
+        }
+        let fresh: Vec<Thumb> = []
+        for th in a.hist[0].thumbs { if th.path == j.list[i] { th.img.free() } else { fresh.push(Thumb { path: th.path.clone(), written: th.written, img: th.img }) } }
+        fresh.push(Thumb { path: j.list[i].clone(), written: j.times[i], img: j.imgs[i] })
+        a.hist[0].thumbs = fresh
+    }
+    redraw(a.hist[0].list)
+    a.hist_thumbs()
+}
+/// La miniatura riempie il riquadro (le immagini alte mostrano la parte in alto), senza ingrandire quelle piccole.
+pub fn make_thumb(path: str, w: i32, h: i32) -> Bmp needs { Win, Gp, Com, Disk, Sys } {
+    if load_image_file(path) is .Some(src) {
+        let sw = src.w().to_f32()
+        let sh = src.ht().to_f32()
+        let k = fmin(1.0, fmax(w.to_f32() / sw, h.to_f32() / sh))
+        let tw = imax(1, iround(sw * k))
+        let th = imax(1, iround(sh * k))
+        let b = Bmp.new(w, h)
+        let g = Gfx.of(b)
+        g.interp(6)
+        g.pixel(2)
+        g.image(src, rect((w - tw) / 2, if th <= h { (h - th) / 2 } else { 0 }, tw, th).f())
+        g.free()
+        src.free()
+        b
+    } else { Bmp {} }
+}
+
+// ---- disposizione e disegno ----------------------------------------------------------------------------
+
+pub fn App.hist_layout(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let u = a.hist[0].ui.dpi
+    let c = a.hist[0].ui.client()
+    let p = a.pal
+    let inside = a.in_settings()
+    let list: Vec<Spot> = [Spot { r: rect(16 * u / 96, 0, c.w / 2, 52 * u / 96), text: t(if inside { "settings.title" } else { "history.heading" }), font: F_TITLE, back: p.surface }]
+    let x = c.w - 7 * u / 96
+    let y = 8 * u / 96
+    let side = 36 * u / 96
+    if inside {
+        x -= side
+        list.push(Spot { id: H_CLOSE, kind: K_FLAT, icon: SYM_CLOSE, color: p.danger(), tip: with_key("history.close", "Esc"), back: p.surface, r: rect(x, y, side, side) })
+        for k in [(Q_SAVE, "settings.save", K_PRIMARY, "Ctrl+S"), (Q_CANCEL, "dialog.cancel", K_STANDARD, "Esc")] {
+            let w = a.hist[0].ui.text_w(t(k.1)) + 26 * u / 96
+            x -= w + 6 * u / 96
+            list.push(Spot { id: k.0, kind: k.2, text: t(k.1), tip: with_key(k.1, k.3), back: p.surface, r: rect(x, 11 * u / 96, w, 30 * u / 96) })
+        }
+        for s in a.prefs_nav(a.hist[0].ui, rect(1, 52 * u / 96, c.w - 2, 33 * u / 96)) { list.push(s.clone()) }
+    } else {
+        for k in [(H_SETTINGS, SYM_SETTINGS, "history.settings", ""), (H_CLOSE, SYM_MINIMIZE, "history.close", "Esc"), (H_FOLDER, SYM_FOLDER_OPEN, "history.openFolder", "")] {
+            x -= side + 2
+            list.push(Spot { id: k.0, kind: K_FLAT, icon: k.1.clone(), tip: with_key(k.2, k.3), back: p.surface, r: rect(x, y, side, side) })
+        }
+        let n = a.hist[0].files.len()
+        list.push(Spot { id: 9, r: rect(16 * u / 96, c.h - 40 * u / 96, c.w - 32 * u / 96, 40 * u / 96), text: t("history.dropHint"), color: p.muted, tip: "${tf("history.count", ["$n"])}  ·  ${a.hist[0].folder}", back: p.surface })
+    }
+    a.hist[0].ui.spots = list
+    redraw(a.hist[0].h)
+    if !inside { a.hist_scroll(a.hist[0].scroll) }
+}
+fn App.hist_scroll(mut a: App, to: i32) needs { Win, Gp, Com, Disk, Sys } {
+    let v = client_rect(a.hist[0].list)
+    let tall = a.hist[0].files.len().to_i32() * a.hist[0].row_h()
+    a.hist[0].scroll = iclamp(to, 0, imax(0, tall - v.h))
+    let _ = Win.scroll_info(a.hist[0].list, 1, ScrollInfo { mask: 7, max: imax(0, tall - 1), page: v.h.to_u32(), pos: a.hist[0].scroll }, 1)
+    redraw(a.hist[0].list)
+    a.hist_thumbs()
+}
+fn App.hist_reveal(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist[0].at < 0 { return }
+    let row = a.hist[0].row_h()
+    let top = a.hist[0].at * row
+    let h = client_rect(a.hist[0].list).h
+    if top < a.hist[0].scroll { a.hist_scroll(top) } else if top + row > a.hist[0].scroll + h { a.hist_scroll(top + row - h) } else { redraw(a.hist[0].list) }
+}
+/// I due pulsanti a destra della riga selezionata, quando è una sola: copia e modifica.
+fn Hist.actions(h: Hist, r: Rect) -> (Rect, Rect) {
+    let side = h.ui.u(32)
+    let y = r.y + (r.h - side) / 2
+    let x = r.right() - h.ui.u(16) - side
+    (rect(x - side, y, side, side), rect(x, y, side, side))
+}
+fn Hist.row_rect(h: Hist, i: i32, w: i32) -> Rect { rect(0, i * h.row_h() - h.scroll, w, h.row_h()) }
+fn App.paint_list(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let c = client_rect(a.hist[0].list)
+    if a.hist[0].back.dc == 0 || a.hist[0].back.w < c.w || a.hist[0].back.h < c.h {
+        if a.hist[0].back.dc != 0 { a.hist[0].back.free() }
+        a.hist[0].back = Dib.new(imax(1, c.w), imax(1, c.h))
+    }
+    let g = Gfx.dc(a.hist[0].back.dc)
+    let p = a.pal
+    let u = a.hist[0].ui.dpi
+    let n = u.to_f32() / 96.0
+    g.clear(p.surface)
+    // I testi si scrivono nella bitmap della lista: la Ui di prestito ha quella come appoggio
+    let own = a.hist[0].ui.back
+    a.hist[0].ui.back = a.hist[0].back
+    let one = a.hist[0].selected().len() == 1
+    let texts: Vec<(Rect, u32, str)> = []
+    for i in 0..a.hist[0].files.len().to_i32() {
+        let r = a.hist[0].row_rect(i, c.w)
+        if r.bottom() < 0 || r.y > c.h { continue }
+        let f = a.hist[0].files[i.to_u64()].clone()
+        let on = a.hist[0].sel[i.to_u64()]
+        let row = rect(8 * u / 96, r.y + 2, r.w - 16 * u / 96, r.h - 4)
+        if on {
+            fill_round(g, p.selected_on(p.surface), row.f(), 4.0 * n)
+            accent_bar(g, p, row.f(), n, 20.0)
+        } else if i == a.hist[0].hot { fill_round(g, p.hover(), row.f(), 4.0 * n) }
+        let tile = rect(row.x + 12 * u / 96, r.y + (r.h - 52 * u / 96) / 2, 80 * u / 96, 52 * u / 96)
+        let shape = Path.rounded(half(tile), 4.0 * n)
+        g.smooth(true)
+        g.fill_path(p.field, shape)
+        for th in a.hist[0].thumbs {
+            if th.path == f.path {
+                let s = g.save()
+                g.clip_path(shape)
+                g.image(th.img, tile.f())
+                g.restore(s)
+            }
+        }
+        let pen = Pen.new(blend(p.border, p.text, 0.12), 1.0)
+        g.stroke(pen, shape)
+        pen.free()
+        shape.free()
+        let x = tile.right() + 12 * u / 96
+        let right = row.right() - 8 * u / 96
+        if on && one {
+            let b = a.hist[0].actions(r)
+            for k in [(b.0, SYM_COPY, 1i32), (b.1, SYM_EDIT, 2)] {
+                if a.hist[0].action == k.2 && a.hist[0].hot == i { fill_round(g, p.hover(), k.0.f(), 4.0 * n) }
+                let s = 18 * u / 96
+                paint_symbol(g, k.1, rect(k.0.x + (k.0.w - s) / 2, k.0.y + (k.0.h - s) / 2, s, s).f(), p.text)
+            }
+            right = b.0.x - 4 * u / 96
+        }
+        let line = 18 * u / 96
+        texts.push((rect(x, r.y + r.h / 2 - 1 - line, imax(10, right - x), line), p.text, f.name.clone()))
+        texts.push((rect(x, r.y + r.h / 2 + 1, imax(10, right - x), line), p.muted, "${when_text(f.written)}  ·  ${size_text(f.size)}"))
+    }
+    let _ = Gp.g_flush(g.h, 1)
+    for x in texts { a.hist[0].ui.text(x.2, x.0, x.1, 0, 0, false) }
+    if a.hist[0].files.is_empty() {
+        let text = tf("history.empty", [a.hist[0].folder.clone()])
+        let box = c.inflate(-24, 0)
+        let h = a.hist[0].ui.measure(text, 0, box.w).1
+        a.hist[0].ui.text(text, rect(box.x, (c.h - h) / 2, box.w, h), p.muted, 0, 1, true)
+    }
+    a.hist[0].ui.back = own
+    g.free()
+}
+
+// ---- messaggi ------------------------------------------------------------------------------------------
+
+pub fn App.hist_msg(mut a: App, h: u64, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    if h == a.hist[0].list { return a.hist_list_msg(m, w, l) }
+    let inside = a.in_settings()
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(h, mut p)
+            let c = a.hist[0].ui.client()
+            let g = a.hist[0].ui.begin(a.pal.surface)
+            g.frame(a.pal.border, rect(0, 0, c.w - 1, c.h - 1))
+            a.hist[0].ui.draw(g)
+            g.free()
+            a.hist[0].ui.show(dc, p.rc.rect())
+            let _ = Win.end_paint(h, p)
+        }
+        0x14 => return .Some(1)
+        0x200 | 0x201 | 0x202 | 0x203 | 0x2A3 => {
+            let id = a.hist[0].ui.mouse(m, l)
+            a.hint(a.spot_tip(a.hist[0].ui))
+            if id == 0 { return .Some(0) }
+            a.hint("")
+            if id >= Q_NAV && id < Q_NAV + 6 {
+                a.prefs_show(id - Q_NAV)
+                a.hist_layout()
+                return .Some(0)
+            }
+            match id {
+                H_SETTINGS => a.hist_open_settings()
+                H_CLOSE => if inside { a.hist_close_settings(false) } else { a.close_history() }
+                H_FOLDER => a.execute(C_FOLDER, "")
+                Q_SAVE | Q_CANCEL => a.hist_close_settings(id == Q_SAVE)
+                _ => {}
+            }
+        }
+        0x20A => if inside { a.prefs_scroll(a.prefs[0].scroll - wheel_delta(w)) } else { a.hist_scroll(a.hist[0].scroll - wheel_delta(w)) }
+        0x100 | 0x104 => if !a.history_key(w.to_i32(), false) { return .None }
+        0x101 | 0x105 => if inside && w == 0x2C && is_hotkey(a.prefs[0].ui.focus) { let _ = a.prefs_key(0x2C, false) } else { return .None }
+        0x06 => if w & 0xFFFF == 0 { a.hist_lost_focus() }
+        0x113 => if w == 1 { a.hist_watch() } else { a.hist_after_release() }
+        0x233 => {
+            let files = image_files(dropped_files(w))
+            Win.drag_finish(w)
+            if !inside { a.hist_import(files) }
+        }
+        0x10 => a.close_history()
+        _ => return .None
+    }
+    .Some(0)
+}
+/// Un clic in un'altra finestra può essere l'inizio di un trascinamento verso il pannello: si decide al rilascio.
+fn App.hist_lost_focus(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist[0].busy || a.hist[0].importing || a.hist[0].dragging || a.in_settings() { return }
+    if Win.async_key_state(1) < 0 { let _ = Win.set_timer(a.hist[0].h, 2, 100, 0) } else { a.close_history() }
+}
+fn App.hist_after_release(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if Win.async_key_state(1) < 0 { return }
+    let _ = Win.kill_timer(a.hist[0].h, 2)
+    if Win.get_foreground() == a.hist[0].h || a.hist[0].busy || a.hist[0].importing || a.hist[0].dragging || a.in_settings() { return }
+    a.close_history()
+}
+fn App.hist_row_at(a: App, q: Point) -> i32 needs { Win, Gp, Com, Disk, Sys } {
+    let i = (q.y + a.hist[0].scroll) / a.hist[0].row_h()
+    if q.y < 0 || i >= a.hist[0].files.len().to_i32() { -1 } else { i }
+}
+fn App.hist_list_msg(mut a: App, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    let v = a.hist[0].list
+    let q = mouse_point(l)
+    match m {
+        0x0F => {
+            a.paint_list()
+            let p = PAINT {}
+            let dc = Win.begin_paint(v, mut p)
+            let c = client_rect(v)
+            let _ = Win.bitblt(dc, 0, 0, c.w, c.h, a.hist[0].back.dc, 0, 0, 0x00CC0020)
+            let _ = Win.end_paint(v, p)
+        }
+        0x14 => return .Some(1)
+        0x200 => {
+            if !a.hist[0].tracking {
+                a.hist[0].tracking = true
+                let _ = Win.mouse_track(TrackMouse { hwnd: v })
+            }
+            if w & 1 != 0 {
+                // Col tasto premuto: dopo qualche pixel i file scelti si trascinano verso altri programmi
+                if a.hist[0].press is .Some(s) {
+                    if iabs(q.x - s.x) + iabs(q.y - s.y) > 8 && !a.hist[0].paths().is_empty() {
+                        a.hist[0].press = .None
+                        a.hist[0].dragging = true
+                        a.todo.push(Todo { kind: M_DRAG, tag: R_HIST_DRAG, owner: a.hist[0].h, files: a.hist[0].paths() })
+                    }
+                }
+                return .Some(0)
+            }
+            let i = a.hist_row_at(q)
+            let act: i32 = 0
+            if i >= 0 && a.hist[0].sel[i.to_u64()] && a.hist[0].selected().len() == 1 {
+                let b = a.hist[0].actions(a.hist[0].row_rect(i, client_rect(v).w))
+                act = if b.0.has(q) { 1 } else if b.1.has(q) { 2 } else { 0 }
+            }
+            if i != a.hist[0].hot || act != a.hist[0].action {
+                a.hist[0].hot = i
+                a.hist[0].action = act
+                redraw(v)
+                if i < 0 { a.hint("") } else {
+                    let f = a.hist[0].files[i.to_u64()].clone()
+                    a.hint(if act == 1 { with_key("history.copy", "Ctrl+C") } else if act == 2 { with_key("history.open", "Invio") } else { "${f.name}\n${when_text(f.written)}\n${size_text(f.size)}" })
+                }
+            }
+        }
+        0x2A3 => {
+            a.hist[0].tracking = false
+            a.hist[0].hot = -1
+            a.hist[0].action = 0
+            a.hint("")
+            redraw(v)
+        }
+        0x201 => {
+            let _ = Win.set_focus(a.hist[0].h)
+            a.hint("")
+            let i = a.hist_row_at(q)
+            a.hist[0].pressed = -1
+            if i < 0 {
+                a.hist_pick(-1, false, false)
+                return .Some(0)
+            }
+            if a.hist[0].action != 0 {
+                a.hist[0].pressed = i
+                return .Some(0)
+            }
+            a.hist[0].press = .Some(q)
+            // Un clic su una riga già scelta fra tante non le toglie dalla scelta finché non si rilascia: si potrebbero trascinare
+            if a.hist[0].sel[i.to_u64()] && !key_down(0x11) && !key_down(0x10) { a.hist[0].pressed = -2 - i } else { a.hist_pick(i, key_down(0x11), key_down(0x10)) }
+        }
+        0x202 => {
+            let k = a.hist[0].pressed
+            a.hist[0].pressed = -1
+            a.hist[0].press = .None
+            if k <= -2 { a.hist_pick(-2 - k, false, false) } else if k >= 0 && a.hist[0].action == 1 { a.hist_copy() } else if k >= 0 && a.hist[0].action == 2 { a.hist_open() }
+        }
+        0x203 => if a.hist[0].action == 0 && a.hist_row_at(q) >= 0 { a.hist_open() }
+        0x204 => {
+            let i = a.hist_row_at(q)
+            if i >= 0 && !a.hist[0].sel[i.to_u64()] { a.hist_pick(i, false, false) }
+        }
+        0x205 => if a.hist_row_at(q) >= 0 {
+            a.hint("")
+            a.todo.push(Todo { kind: M_MENU, tag: R_HIST_MENU, owner: a.hist[0].h, items: [menu_key(1, t("history.open"), "Invio"), menu_key(2, t("history.copy"), "Ctrl+C"), menu_item(3, t("history.showInFolder")), menu_sep(), menu_key(4, t("history.delete"), t("key.delete"))] })
+        }
+        0x20A => a.hist_scroll(a.hist[0].scroll - wheel_delta(w))
+        0x115 => {
+            let info = ScrollInfo {}
+            let _ = Win.get_scroll_info(v, 1, mut info)
+            a.hist_scroll(match (w & 0xFFFF).to_i32() { 0 => info.pos - 40, 1 => info.pos + 40, 2 => info.pos - info.page.to_i32(), 3 => info.pos + info.page.to_i32(), 4 | 5 => info.track, _ => info.pos })
+        }
+        _ => return .None
+    }
+    .Some(0)
+}
+/// Sceglie una riga: sola, aggiunta o tolta (`add`), o tutte fino a lì (`range`).
+fn App.hist_pick(mut a: App, i: i32, add: bool, range: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let n = a.hist[0].sel.len().to_i32()
+    for k in 0..n {
+        let inside = range && k >= imin(a.hist[0].anchor, i) && k <= imax(a.hist[0].anchor, i)
+        if range { a.hist[0].sel[k.to_u64()] = inside } else if !add { a.hist[0].sel[k.to_u64()] = k == i } else if k == i { a.hist[0].sel[k.to_u64()] = !a.hist[0].sel[k.to_u64()] }
+    }
+    if i >= 0 {
+        a.hist[0].at = i
+        if !range { a.hist[0].anchor = i }
+    }
+    redraw(a.hist[0].list)
+}
+pub fn App.history_key(mut a: App, k: i32, in_field: bool) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    if a.in_settings() {
+        let r = a.prefs_key(k, in_field)
+        if r >= 2 { a.hist_close_settings(r == 2) } else if r == 1 { a.hist_layout() }
+        return r != 0
+    }
+    let ctrl = key_down(0x11)
+    let shift = key_down(0x10)
+    let n = a.hist[0].files.len().to_i32()
+    let page = imax(1, client_rect(a.hist[0].list).h / a.hist[0].row_h() - 1)
+    let to = match k { 0x26 => a.hist[0].at - 1, 0x28 => a.hist[0].at + 1, 0x24 => 0, 0x23 => n - 1, 0x21 => a.hist[0].at - page, 0x22 => a.hist[0].at + page, _ => -100000 }
+    if to != -100000 && !ctrl {
+        if n > 0 {
+            a.hist_pick(iclamp(to, 0, n - 1), false, shift)
+            a.hist_reveal()
+        }
+        return true
+    }
+    if ctrl {
+        match k {
+            67 => a.hist_copy()
+            86 => a.hist_paste()
+            65 => {
+                for i in 0..a.hist[0].sel.len() { a.hist[0].sel[i] = true }
+                redraw(a.hist[0].list)
+            }
+            _ => return false
+        }
+        return true
+    }
+    match k {
+        0x1B => a.close_history()
+        0x74 => a.hist_reload([])
+        0x0D => a.hist_open()
+        0x2E => a.hist_ask_delete()
+        _ => return false
+    }
+    true
+}
+
+// ---- azioni --------------------------------------------------------------------------------------------
+
+fn App.hist_open(mut a: App) needs { Win, Gp, Com, Disk, Sys } { for p in a.hist[0].paths() { a.execute(C_OPEN, p) } }
+fn App.hist_copy(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let p = a.hist[0].paths()
+    if p.is_empty() { return }
+    let ok = false
+    if load_image_file(p[0]) is .Some(b) {
+        ok = copy_image(a.main, b)
+        b.free()
+    }
+    if ok { log_info("Copiato dallo storico: ${p[0]}") } else {
+        log_error("Copia dallo storico fallita: ${p[0]}")
+        a.hist[0].busy = true
+        a.ask(R_HIST_MENU, 0, a.hist[0].h, file_name(p[0]), ASK_ERROR)
+    }
+}
+fn App.hist_ask_delete(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let p = a.hist[0].paths()
+    if p.is_empty() { return }
+    a.hist[0].busy = true
+    a.ask(R_HIST_DELETE, 0, a.hist[0].h, if p.len() == 1 { tf("history.deleteConfirm", [file_name(p[0])]) } else { tf("history.deleteConfirmMany", ["${p.len()}"]) }, ASK_YESNO)
+}
+pub fn App.hist_reply(mut a: App, r: Reply) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist.is_empty() { return }
+    a.hist[0].busy = false
+    match r.tag {
+        R_HIST_SLIDE => {
+            a.hist[0].ready = true
+            log_info("Storico: comparsa, ${r.code} fotogrammi")
+            a.hist_thumbs()
+        }
+        R_HIST_DRAG => a.hist[0].dragging = false
+        R_HIST_DELETE => if r.code == YES {
+            let p = a.hist[0].paths()
+            if recycle(p) { log_info("Spostati nel Cestino: ${join_list(p, ", ")}") } else { log_error("Eliminazione fallita: ${join_list(p, ", ")}") }
+            a.hist_reload([])
+        }
+        _ => match r.code {
+            1 => a.hist_open()
+            2 => a.hist_copy()
+            3 => { if !a.hist[0].paths().is_empty() { show_in_explorer(a.hist[0].paths()[0]) } }
+            4 => a.hist_ask_delete()
+            _ => {}
+        }
+    }
+}
+fn App.hist_paste(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist[0].importing { return }
+    let files = image_files(clipboard_files(a.main))
+    if !files.is_empty() { return a.hist_import(files) }
+    if clipboard_image(a.main) is .Some(b) {
+        let now = SystemTime {}
+        Win.local_time(mut now)
+        a.save_to_folder(Saving { id: 0, who: HISTORY_WHO, img: b, name: a.capture_name("", "", now, b.w(), b.ht()) })
+    }
+}
+/// Copia i file nella cartella catture, in un altro thread.
+fn App.hist_import(mut a: App, files: [str]) needs { Win, Gp, Com, Disk, Sys } {
+    if files.len == 0 || a.hist[0].importing { return }
+    let _ = Win.set_foreground(a.hist[0].h)
+    a.hist[0].importing = start_job(Job { kind: J_IMPORT, hwnd: a.main, list: files.to_vec(), text: a.cfg.output() })
+}
+/// Un file già nella cartella resta com'è; gli altri si copiano col loro nome (numerato se serve) e la data di adesso.
+pub fn import_file(source: str, folder: str) -> Option<str> needs { Win, Gp, Com, Disk, Sys } {
+    let full = full_path(source)
+    if same_path(parent_of(full), full_path(folder)) { return .Some(full) }
+    let _ = make_dirs(folder)
+    let to = next_free_path(join_path(folder, file_name(full)))
+    if !copy_to(full, to) { return .None }
+    touch(to)
+    log_info("Importato nello storico: $full -> $to")
+    .Some(to)
+}
+pub fn App.hist_import_done(mut a: App, j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    if a.hist.is_empty() { return }
+    a.hist[0].importing = false
+    if !j.list.is_empty() { a.hist_reload(j.list) }
+    if !j.text.is_empty() {
+        a.hist[0].busy = true
+        a.ask(R_HIST_MENU, 0, a.hist[0].h, j.text, ASK_ERROR)
+    }
+}
+
+// ---- impostazioni dentro il pannello -------------------------------------------------------------------
+
+fn App.hist_open_settings(mut a: App) needs { Win, Gp, Com, Disk, Sys } {
+    let u = a.hist[0].ui.dpi
+    let c = a.hist[0].ui.client()
+    let y = 89 * u / 96
+    if !a.open_prefs(a.hist[0].h, rect(1, y, c.w - 2, c.h - y - 8 * u / 96), true) { return }
+    let _ = Win.show_window(a.hist[0].list, 0)
+    a.hist_layout()
+}
+fn App.hist_close_settings(mut a: App, save: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let lang = a.cfg.s.language.clone()
+    let pal = a.pal
+    a.close_prefs(save)
+    // Se è cambiata la lingua o il tema, testi e colori del pannello sono vecchi: si riapre da capo
+    if lang != a.cfg.s.language || pal != a.pal { return a.close_history() }
+    let _ = Win.show_window(a.hist[0].list, 5)
+    a.hist_reload([])
+    let _ = Win.set_focus(a.hist[0].h)
+}

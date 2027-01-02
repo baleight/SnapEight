@@ -1,0 +1,503 @@
+/// Riconoscimento del testo coi modelli PP-OCRv5 di PaddleOCR (Apache 2.0) eseguiti da ONNX Runtime: un modello trova le
+/// righe di testo (DB), un altro le legge (SVTR + CTC). Ridimensionamento, soglie e riquadri sono fatti qui.
+/// I riquadri sono orizzontali, come il testo delle schermate: il testo ruotato non viene raddrizzato.
+namespace snap
+
+/// I pixel (ARGB, senza trasparenza) fuori da GDI+.
+pub struct Pixels { px: Vec<u32> = [], w: i32 = 0, h: i32 = 0 }
+pub fn Pixels.of(b: Bmp) -> Pixels needs { Win, Gp } {
+    let px = b.pixels()
+    for i in 0..px.len() { if alpha_of(px[i]) != 255 { px[i] = over_white(px[i]) } }
+    Pixels { px, w: b.w(), h: b.ht() }
+}
+fn over_white(c: u32) -> u32 {
+    let a = alpha_of(c)
+    rgb(255 - (255 - red_of(c)) * a / 255, 255 - (255 - green_of(c)) * a / 255, 255 - (255 - blue_of(c)) * a / 255)
+}
+
+// Rilevamento: valori di PaddleOCR (DBPostProcess)
+const DET_THRESHOLD: f32 = 0.3
+const BOX_THRESHOLD: f64 = 0.6
+const UNCLIP: f32 = 1.5
+const MIN_BOX: i32 = 3
+// Il lato lungo oltre cui l'immagine si riduce prima del rilevamento: due monitor affiancati passano interi
+const DET_MAX: i32 = 3840
+const DET_UPSCALE_BELOW: i32 = 1024
+// Lettura: righe alte 48 px, larghe almeno 320 e al massimo 3200
+const REC_H: i32 = 48
+const REC_MIN: i32 = 320
+const REC_MAX: i32 = 3200
+const MIN_SCORE: f64 = 0.5
+// Uno spazio più largo di così (in altezze di riga) separa due colonne
+const COLUMN_GAP: f32 = 2.5
+
+/// I modelli caricati. Stanno in una scatola: chi la prende è il solo a usarli.
+pub struct Engine { ort: Ort = Ort {}, det: Model = Model {}, rec: Model = Model {}, key: str = "", chars: Vec<str> = [], version: str = "" }
+
+/// Thread per il calcolo: i core fisici (stimati), al massimo 8.
+fn ocr_threads() -> i32 needs { Win } {
+    let n = cpu_threads()
+    iclamp(if n >= 4 { n / 2 } else { n }, 1, 8)
+}
+pub fn cpu_threads() -> i32 needs { Win } { imax(1, Win.cpu_count(0xFFFF).to_i32()) }
+
+/// Le righe di testo dell'immagine. Se un altro lavoro sta leggendo aspetta il suo turno.
+pub fn paddle_read(engine: u64, image: Bmp, folder: str, m: OcrModel) -> Reading needs { Win, Gp, Com, Disk } {
+    let px = Pixels.of(image)
+    while true {
+        if std.hot.try_box_take<Engine>(engine) is .Some(got) {
+            let e = move got
+            let r = e.read(px, folder, m)
+            let _ = std.hot.try_box_put<Engine>(engine, move e)
+            return r
+        }
+        Win.sleep(5)
+    }
+    Reading {}
+}
+/// Libera i modelli e la loro memoria. Se qualcuno sta leggendo non fa niente: il conto riparte dopo.
+pub fn unload_engine(engine: u64) needs { Win, Com } {
+    if std.hot.try_box_take<Engine>(engine) is .Some(got) {
+        let e = move got
+        e.ort.close(e.det)
+        e.ort.close(e.rec)
+        e.det = Model {}
+        e.rec = Model {}
+        e.key = ""
+        e.chars = []
+        let _ = std.hot.try_box_put<Engine>(engine, move e)
+    }
+}
+fn Engine.load(mut e: Engine, folder: str, m: OcrModel) -> str needs { Win, Com, Disk } {
+    if e.ort.api == 0 {
+        let (o, bad) = Ort.load()
+        if !bad.is_empty() { return bad }
+        e.ort = o
+    }
+    if e.det.s == 0 {
+        let d = read_model(folder, det_file()) ?? return "det.onnx non corrisponde all'originale"
+        let (s, bad) = e.ort.open(d, ocr_threads())
+        if !bad.is_empty() { return bad }
+        e.det = s
+    }
+    let key = "$folder|${m.id}"
+    if e.rec.s != 0 && e.key == key { return "" }
+    e.ort.close(e.rec)
+    e.rec = Model {}
+    e.key = ""
+    let yml = read_model(folder, m.config) ?? return "${m.config.name} non corrisponde all'originale"
+    e.chars = parse_dictionary(std.text.from_utf8_slice(yml.view_of()) ?? "")
+    if e.chars.is_empty() { return "dizionario dei caratteri non trovato" }
+    let d = read_model(folder, m.onnx) ?? return "${m.onnx.name} non corrisponde all'originale"
+    let (s, bad) = e.ort.open(d, 1)
+    if !bad.is_empty() { return bad }
+    e.rec = s
+    e.key = key
+    ""
+}
+fn Engine.read(mut e: Engine, px: Pixels, folder: str, m: OcrModel) -> Reading needs { Win, Com, Disk } {
+    let a = now_ms()
+    let bad = e.load(folder, m)
+    if !bad.is_empty() { return Reading { error: bad } }
+    let b = now_ms()
+    // Il modello vuole lati multipli di 32
+    let longest = imax(px.w, px.h)
+    let scale: f32 = if longest <= DET_UPSCALE_BELOW { 1.5 } else if longest > DET_MAX { DET_MAX.to_f32() / longest.to_f32() } else { 1.0 }
+    let w = imax(32, iround(px.w.to_f32() * scale / 32.0) * 32)
+    let h = imax(32, iround(px.h.to_f32() * scale / 32.0) * 32)
+    // PaddleOCR normalizza in ordine BGR con media e deviazione di ImageNet
+    let input = fill_tensor(px, rf(0.0, 0.0, px.w.to_f32(), px.h.to_f32()), w, h, w, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+    let map = e.ort.run(e.det, input, [1, 3, h.to_i64(), w.to_i64()])
+    if !map.error.is_empty() { return Reading { error: map.error.clone() } }
+    if map.shape.len() != 4 || map.shape[2] != h.to_i64() || map.shape[3] != w.to_i64() { return Reading { error: "forma inattesa del rilevamento" } }
+    let boxes = find_boxes(map.data, w, h, px.w.to_f32() / w.to_f32(), px.h.to_f32() / h.to_f32(), px.w, px.h)
+    let c = now_ms()
+    let r = e.read_lines(px, boxes)
+    log_info("PP-OCRv5: caricamento ${(b - a).to_i64()} ms, rilevamento ${(c - b).to_i64()} ms, lettura di ${boxes.len()} righe ${(now_ms() - c).to_i64()} ms")
+    if !r.error.is_empty() { return r }
+    Reading { lines: merge_rows(r.lines) }
+}
+
+/// Dalla mappa di probabilità ai riquadri: zone collegate sopra soglia, allargate come fa PaddleOCR (unclip).
+pub fn find_boxes(map: [f32], w: i32, h: i32, sx: f32, sy: f32, iw: i32, ih: i32) -> Vec<RectF> {
+    let out: Vec<RectF> = []
+    let seen: Vec<bool> = Vec.filled(map.len, false)
+    let stack: Vec<i32> = []
+    for start in 0..map.len {
+        if map[start] <= DET_THRESHOLD || seen[start] { continue }
+        let x0 = w
+        let y0 = h
+        let x1: i32 = -1
+        let y1: i32 = -1
+        let count: f64 = 0.0
+        let sum: f64 = 0.0
+        seen[start] = true
+        stack.push(start.to_i32())
+        while !stack.is_empty() {
+            let at = stack.pop() ?? break
+            let x = at % w
+            let y = at / w
+            x0 = imin(x0, x)
+            x1 = imax(x1, x)
+            y0 = imin(y0, y)
+            y1 = imax(y1, y)
+            sum += map[at.to_u64()].to_f64()
+            count += 1.0
+            for ny in imax(0, y - 1)..imin(h, y + 2) {
+                for nx in imax(0, x - 1)..imin(w, x + 2) {
+                    let n = (ny * w + nx).to_u64()
+                    if seen[n] || map[n] <= DET_THRESHOLD { continue }
+                    seen[n] = true
+                    stack.push(n.to_i32())
+                }
+            }
+        }
+        let bw = x1 - x0 + 1
+        let bh = y1 - y0 + 1
+        if imin(bw, bh) < MIN_BOX || sum / count < BOX_THRESHOLD { continue }
+        // Il modello segna il cuore della riga: il riquadro si allarga di area × rapporto / perimetro
+        let grow = (bw * bh).to_f32() * UNCLIP / (2.0 * (bw + bh).to_f32())
+        let l = fmax((x0.to_f32() - grow) * sx, 0.0)
+        let t = fmax((y0.to_f32() - grow) * sy, 0.0)
+        let r = fmin(((x1 + 1).to_f32() + grow) * sx, iw.to_f32())
+        let b = fmin(((y1 + 1).to_f32() + grow) * sy, ih.to_f32())
+        if r - l >= (MIN_BOX + 2).to_f32() && b - t >= (MIN_BOX + 2).to_f32() { out.push(rf(l, t, r - l, b - t)) }
+    }
+    out
+}
+
+// ---- lettura, una riga alla volta su tutti i core -----------------------------------------------------------
+
+/// Le righe affidate a un thread; per ogni colonna del risultato torna la classe più probabile e quanto lo è.
+pub struct LineJob {
+    ort: Ort = Ort {}, m: Model = Model {}, which: Vec<u64> = [], tensors: Vec<Vec<f32>> = [], widths: Vec<i32> = [],
+    best: Vec<Vec<i32>> = [], score: Vec<Vec<f32>> = [], classes: i32 = 0, error: str = "",
+}
+@c_fn("snap_reader") pub fn reader(id: u64) -> u32 {
+    provide { std.Unsafe, Win, Com } {
+        if std.hot.try_box_take<LineJob>(id) is .Some(got) {
+            let j = move got
+            j.run()
+            let _ = std.hot.try_box_put<LineJob>(id, move j)
+        }
+    }
+    0
+}
+fn LineJob.run(mut j: LineJob) needs { Win, Com } {
+    for i in 0..j.tensors.len() {
+        let r = j.ort.run(j.m, j.tensors[i], [1, 3, REC_H.to_i64(), j.widths[i].to_i64()])
+        if !r.error.is_empty() || r.shape.len() != 3 || r.shape[0] != 1 {
+            j.error = if r.error.is_empty() { "forma inattesa della lettura" } else { r.error.clone() }
+            return
+        }
+        let classes = r.shape[2].to_u64()
+        let (b, s) = best_classes(r.data, classes)
+        j.classes = classes.to_i32()
+        j.best.push(b)
+        j.score.push(s)
+    }
+}
+/// Per ogni colonna la classe più probabile.
+pub fn best_classes(p: [f32], classes: u64) -> (Vec<i32>, Vec<f32>) {
+    let b: Vec<i32> = []
+    let s: Vec<f32> = []
+    for t in 0..p.len / classes {
+        let row = p[t * classes..(t + 1) * classes]
+        let k = 0u64
+        let top = row[0]
+        for c in 1..classes {
+            if row[c] > top {
+                top = row[c]
+                k = c
+            }
+        }
+        b.push(k.to_i32())
+        s.push(top)
+    }
+    (b, s)
+}
+fn Engine.read_lines(e: Engine, px: Pixels, boxes: [RectF]) -> Reading needs { Win, Com } {
+    if boxes.len == 0 { return Reading {} }
+    let threads = imin(ocr_threads(), boxes.len.to_i32()).to_u64()
+    let jobs: Vec<LineJob> = []
+    let load: Vec<i32> = []
+    for _ in 0..threads {
+        jobs.push(LineJob { ort: e.ort, m: e.rec })
+        load.push(0)
+    }
+    let stretch: Vec<f32> = []
+    let keys: Vec<f32> = []
+    for b in boxes { keys.push(0.0 - b.w / b.h) }
+    for _ in boxes { stretch.push(1.0) }
+    // Le righe più lunghe per prime, ognuna al thread meno carico
+    for i in order_by(keys) {
+        let b = boxes[i]
+        let w = iclamp(std.f32.ceil(REC_H.to_f32() * b.w / b.h).to_i32(), 1, REC_MAX)
+        // Multiplo di 8: il modello restituisce una colonna ogni 8 pixel. Il riempimento a destra resta a zero, come in PaddleOCR
+        let tw = (imax(REC_MIN, w) + 7) / 8 * 8
+        stretch[i] = tw.to_f32() / w.to_f32()
+        let k = 0u64
+        for n in 1..threads { if load[n] < load[k] { k = n } }
+        load[k] += tw
+        jobs[k].which.push(i)
+        jobs[k].widths.push(tw)
+        jobs[k].tensors.push(fill_tensor(px, b, w, REC_H, tw, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]))
+    }
+    let ids: Vec<u64> = []
+    let handles: Vec<u64> = []
+    while !jobs.is_empty() {
+        let j = move (jobs.pop() ?? break)
+        let id = std.hot.box_new_shared<LineJob>(move j)
+        ids.push(id)
+        handles.push(Win.create_thread(0, 0, Win.reader(), id, 0, 0))
+    }
+    let out = Reading {}
+    let lines: Vec<Vec<Word>> = Vec.filled(boxes.len, [])
+    for n in 0..ids.len() {
+        if handles[n] != 0 {
+            let _ = Win.wait(handles[n], 0xFFFFFFFF)
+            let _ = Win.close_handle(handles[n])
+        }
+        let j = move (std.hot.try_box_into_inner<LineJob>(ids[n]) ?? continue)
+        // Thread non creato: le sue righe si leggono qui
+        if handles[n] == 0 { j.run() }
+        if !j.error.is_empty() {
+            out.error = j.error.clone()
+            continue
+        }
+        if !j.best.is_empty() && j.classes != e.chars.len().to_i32() + 2 {
+            out.error = "il dizionario non corrisponde al modello"
+            continue
+        }
+        for k in 0..j.best.len() {
+            let i = j.which[k]
+            lines[i] = decode_line(j.best[k], j.score[k], j.classes, e.chars, boxes[i], stretch[i])
+        }
+    }
+    for l in lines { if !l.is_empty() { out.lines.push(l.clone()) } }
+    out
+}
+struct Glyph { k: i32, x: f32 }
+/// Decodifica CTC di una riga: per ogni colonna il carattere più probabile, senza ripetizioni né vuoti. La colonna dice
+/// anche dove sta il carattere, e da lì si ricavano i rettangoli delle parole. `stretch` è la larghezza del tensore divisa
+/// per quella occupata dalla riga (il resto è riempimento).
+pub fn decode_line(best: [i32], score: [f32], classes: i32, chars: [str], b: RectF, stretch: f32) -> Vec<Word> {
+    let text: Vec<Glyph> = []
+    let before: i32 = 0
+    let total: f64 = 0.0
+    for t in 0..best.len {
+        let k = best[t]
+        if k != 0 && k != before {
+            let x = fmin(1.0, (t.to_f32() + 0.5) / best.len.to_f32() * stretch)
+            text.push(Glyph { k, x: b.x + x * b.w })
+            total += score[t].to_f64()
+        }
+        before = k
+    }
+    let out: Vec<Word> = []
+    let n = text.len()
+    if n == 0 || total / n.to_f64() < MIN_SCORE { return out }
+    // Passo medio tra i caratteri: metà passo è il margine attorno al centro del primo e dell'ultimo carattere di una parola
+    let pitch = if n > 1 { (text[n - 1].x - text[0].x) / (n - 1).to_f32() } else { b.w }
+    pitch = fclamp(pitch, 1.0, fmax(b.h, 1.0))
+    let word = ""
+    let from: f32 = 0.0
+    let last: f32 = 0.0
+    for i in 0..n + 1 {
+        // Classe 0 = vuoto, poi il dizionario, l'ultima è lo spazio
+        let c = if i == n || text[i].k == classes - 1 { "" } else { chars[(text[i].k - 1).to_u64()].clone() }
+        if !c.trim().is_empty() {
+            if word.is_empty() { from = text[i].x }
+            word.push(c)
+            last = text[i].x
+            continue
+        }
+        if word.is_empty() { continue }
+        let l = fmax(b.x, from - pitch / 2.0)
+        let r = fmin(b.right(), last + pitch / 2.0)
+        let gap = false
+        if out.is_empty() { l = b.x } else {
+            // Mai sopra la parola prima: il confine è a metà dello spazio
+            let p = out.len() - 1
+            let end = out[p].r.right()
+            if end > l {
+                let middle = (end + l) / 2.0
+                out[p].r = rf(out[p].r.x, b.y, middle - out[p].r.x, b.h)
+                l = middle
+                end = middle
+            } else { l = fmax(l, (end + l) / 2.0) }
+            gap = l - end > b.h * COLUMN_GAP
+        }
+        if i == n { r = b.right() }
+        if r <= l { r = l + 1.0 }
+        out.push(Word { text: word.clone(), r: rf(l, b.y, r - l, b.h), gap })
+        word = ""
+    }
+    out
+}
+
+/// Una zona dell'immagine in un tensore CHW (canali B, G, R), ridimensionata con interpolazione bilineare e normalizzata:
+/// (valore / 255 − media) / deviazione. Riducendo molto fa la media di più campioni. `row` è la larghezza del tensore.
+pub fn fill_tensor(im: Pixels, src: RectF, w: i32, h: i32, row: i32, mean: [f32; 3], dev: [f32; 3]) -> Vec<f32> {
+    let plane = (row * h).to_u64()
+    let out: Vec<f32> = Vec.filled(plane * 3, 0.0)
+    let step_x = src.w / w.to_f32()
+    let step_y = src.h / h.to_f32()
+    let tx = iclamp(iround(step_x), 1, 4)
+    let ty = iclamp(iround(step_y), 1, 4)
+    let weight = 1.0 / (tx * ty).to_f32()
+    let max_x = (im.w - 1).to_f32()
+    let max_y = (im.h - 1).to_f32()
+    // Le colonne da leggere sono le stesse per ogni riga
+    let cx0: Vec<u64> = []
+    let cx1: Vec<u64> = []
+    let cfx: Vec<f32> = []
+    for x in 0..w {
+        for k in 0..tx {
+            let sx = fclamp(src.x + (x.to_f32() + (k.to_f32() + 0.5) / tx.to_f32()) * step_x - 0.5, 0.0, max_x)
+            let x0 = sx.to_i32()
+            cx0.push(x0.to_u64())
+            cx1.push(imin(x0 + 1, im.w - 1).to_u64())
+            cfx.push(sx - x0.to_f32())
+        }
+    }
+    let px = im.px.view_of()
+    for y in 0..h {
+        for x in 0..w {
+            let b: f32 = 0.0
+            let g: f32 = 0.0
+            let r: f32 = 0.0
+            for j in 0..ty {
+                let sy = fclamp(src.y + (y.to_f32() + (j.to_f32() + 0.5) / ty.to_f32()) * step_y - 0.5, 0.0, max_y)
+                let y0 = sy.to_i32()
+                let fy = sy - y0.to_f32()
+                let r0 = (y0 * im.w).to_u64()
+                let r1 = (imin(y0 + 1, im.h - 1) * im.w).to_u64()
+                for k in 0..tx {
+                    let c = (x * tx + k).to_u64()
+                    let fx = cfx[c]
+                    let p00 = px[r0 + cx0[c]]
+                    let p01 = px[r0 + cx1[c]]
+                    let p10 = px[r1 + cx0[c]]
+                    let p11 = px[r1 + cx1[c]]
+                    b += lerp4((p00 & 255).to_f32(), (p01 & 255).to_f32(), (p10 & 255).to_f32(), (p11 & 255).to_f32(), fx, fy)
+                    g += lerp4(((p00 >> 8) & 255).to_f32(), ((p01 >> 8) & 255).to_f32(), ((p10 >> 8) & 255).to_f32(), ((p11 >> 8) & 255).to_f32(), fx, fy)
+                    r += lerp4(((p00 >> 16) & 255).to_f32(), ((p01 >> 16) & 255).to_f32(), ((p10 >> 16) & 255).to_f32(), ((p11 >> 16) & 255).to_f32(), fx, fy)
+                }
+            }
+            let at = (y * row + x).to_u64()
+            out[at] = (b * weight / 255.0 - mean[0]) / dev[0]
+            out[at + plane] = (g * weight / 255.0 - mean[1]) / dev[1]
+            out[at + plane * 2] = (r * weight / 255.0 - mean[2]) / dev[2]
+        }
+    }
+    out
+}
+fn lerp4(a: f32, b: f32, c: f32, d: f32, fx: f32, fy: f32) -> f32 {
+    let top = a + (b - a) * fx
+    let bottom = c + (d - c) * fx
+    top + (bottom - top) * fy
+}
+
+// ---- dizionario ------------------------------------------------------------------------------------------------
+
+/// I caratteri del modello: l'elenco `character_dict` del file yml che lo accompagna, una voce per riga.
+pub fn parse_dictionary(yaml: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let inside = false
+    for raw in yaml.split("\n") {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+        if !inside {
+            inside = line.starts_with("  character_dict:") && line.trim() == "character_dict:"
+            continue
+        }
+        if !line.starts_with("  - ") && line != "  -" { break }
+        out.push(if line.len() > 4 { scalar(line[4..line.len()].clone()) } else { "" })
+    }
+    out
+}
+fn scalar(v: str) -> str {
+    let n = v.len()
+    if n >= 2 && v.starts_with("'") && v.ends_with("'") { return v[1..n - 1].clone().replace("''", "'") }
+    if n < 2 || !v.starts_with("\"") || !v.ends_with("\"") { return v.clone() }
+    let out = ""
+    let i = 1u64
+    let from = 1u64
+    while i < n - 1 {
+        if v.byte(i) != 92 {
+            i += 1
+            continue
+        }
+        out.push(v[from..i])
+        let e = v.byte(i + 1)
+        let digits: u64 = match e { 120 => 2, 117 => 4, 85 => 8, _ => 0 }
+        i += 2
+        if digits > 0 {
+            let code: u32 = 0
+            for k in i..i + digits { if k < n - 1 { code = code * 16 + imax(0, hex_digit(v.byte(k))).to_u32() } }
+            out.push(from_code(code))
+            i += digits
+        } else {
+            out.push(match e {
+                48 => "\0"
+                97 => from_code(7)
+                98 => from_code(8)
+                116 => "\t"
+                110 => "\n"
+                118 => from_code(11)
+                102 => from_code(12)
+                114 => "\r"
+                101 => from_code(27)
+                78 => from_code(0x85)
+                95 => from_code(0xA0)
+                76 => from_code(0x2028)
+                80 => from_code(0x2029)
+                _ => from_code(e.to_u32())
+            })
+        }
+        from = i
+    }
+    if from < n - 1 { out.push(v[from..n - 1]) }
+    out
+}
+pub fn from_code(c: u32) -> str {
+    if c < 0x10000 { return from_utf16([c.to_u16()]) }
+    let v = c - 0x10000
+    from_utf16([(0xD800 + (v >> 10)).to_u16(), (0xDC00 + (v & 0x3FF)).to_u16()])
+}
+
+fn close_to(a: f32, b: f32) -> bool { a - b < 0.01 && b - a < 0.01 }
+test "ocr boxes" {
+    let map: Vec<f32> = Vec.filled(64 * 32, 0.0)
+    for z in [(4i32, 4i32, 23i32, 9i32, 0.9f32), (40, 4, 59, 9, 0.9), (4, 20, 23, 25, 0.4), (40, 20, 41, 21, 0.9)] {
+        for y in z.1..z.3 + 1 { for x in z.0..z.2 + 1 { map[(y * 64 + x).to_u64()] = z.4 } }
+    }
+    let b = find_boxes(map, 64, 32, 2.0, 2.0, 128, 64)
+    assert b.len() == 2
+    // 20×6 cresce di 20·6·1,5 / (2·26) ≈ 3,46 pixel per lato, poi tutto raddoppia per tornare all'immagine
+    assert close_to(b[0].x, (4.0 - 3.4615) * 2.0) && close_to(b[0].right(), (24.0 + 3.4615) * 2.0)
+    assert close_to(b[0].y, (4.0 - 3.4615) * 2.0) && close_to(b[0].bottom(), (10.0 + 3.4615) * 2.0)
+}
+test "ocr decoding" {
+    let best: Vec<i32> = [0, 1, 1, 2, 0, 2, 4, 0, 3, 0]
+    let score: Vec<f32> = Vec.filled(10, 0.9)
+    let l = decode_line(best, score, 5, ["a", "b", "c"], rf(100.0, 10.0, 200.0, 20.0), 1.0)
+    assert l.len() == 2 && l[0].text == "abb" && l[1].text == "c" && !l[1].gap
+    assert l[0].r.x == 100.0 && l[1].r.right() == 300.0 && l[0].r.right() <= l[1].r.x && l[1].r.x < 270.0
+    let wide_row: Vec<i32> = Vec.filled(40, 0)
+    wide_row[1] = 1
+    wide_row[2] = 3
+    wide_row[18] = 2
+    let s2: Vec<f32> = Vec.filled(40, 0.9)
+    let m = decode_line(wide_row, s2, 4, ["a", "b"], rf(0.0, 0.0, 400.0, 10.0), 2.0)
+    assert m.len() == 2 && m[1].gap && m[1].r.x > 300.0 && lines_text([m]) == "a\tb"
+    // Una riga poco sicura si scarta
+    let low: Vec<f32> = Vec.filled(10, 0.3)
+    assert decode_line(best, low, 5, ["a", "b", "c"], rf(0.0, 0.0, 9.0, 9.0), 1.0).is_empty()
+    let (k, v) = best_classes([0.1, 0.7, 0.2, 0.5, 0.1, 0.4], 3)
+    assert k == [1, 0] && v[0] == 0.7
+}
+test "ocr dictionary" {
+    let d = parse_dictionary("PostProcess:\r\n  name: CTC\n  character_dict:\n  - a\n  - ''''\n  - \"\\u3000\"\n  - \"\\\\\"\n  - \"\\x41\"\n  - \\\nOther: 1\n  - z\n")
+    assert d.len() == 6 && d[0] == "a" && d[1] == "'" && d[2] == "\u{3000}" && d[3] == "\\" && d[4] == "A" && d[5] == "\\"
+}

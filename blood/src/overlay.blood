@@ -1,0 +1,478 @@
+/// Overlay a tutto schermo virtuale sopra la bitmap congelata. Ridisegna solo i rettangoli che cambiano:
+/// li compone in una bitmap di appoggio e li copia sulla finestra, senza sfarfallio.
+namespace snap
+
+const ZOOM: i32 = 8
+const DRAG_THRESHOLD: i32 = 3
+const FRAME_COLOR: u32 = 0xFF60CDFF
+const LABEL_COLOR: u32 = 0xFF005FB8
+
+/// Un'area che scorre in verticale; `r` è la parte visibile, `element` l'oggetto di UI Automation (0: nessuno).
+@derive(Copy, Eq) pub struct ScrollArea { window: u64 = 0, r: Rect = Rect {}, content: i32 = 0, full: i32 = 0, element: u64 = 0 }
+
+/// Quello che è disegnato sopra lo schermo congelato, in coordinate della finestra.
+@derive(Eq) pub struct Visual {
+    frame: Option<Rect> = .None, dim: bool = false, cross: Option<Point> = .None, magnifier: Rect = Rect {}, label: Rect = Rect {}, text: str = "",
+}
+/// Ciò che l'utente ha scelto, in coordinate dello schermo.
+pub struct Picked { r: Rect = Rect {}, window: u64 = 0, cursor: bool = false, ocr: bool = false, area: Option<ScrollArea> = .None, whole: bool = false }
+
+pub struct Overlay {
+    h: u64 = 0, v: Rect = Rect {}, screen: Dib = Dib {}, view: Bmp = Bmp {}, back: Dib = Dib {}, black: Dib = Dib {},
+    windows: Vec<WindowInfo> = [], cursor: CursorShot = CursorShot {}, scroll: bool = false, remote: bool = false,
+    areas: Vec<ScrollArea> = [], hover_areas: Vec<ScrollArea> = [], searching: bool = false,
+    window_mode: bool = false, include_cursor: bool = false, show_magnifier: bool = true, ocr: bool = false,
+    mouse: Point = Point {}, pressed: bool = false, dragging: bool = false, down: Point = Point {}, anchor: Point = Point {},
+    shift_from: Option<Point> = .None, sel: Rect = Rect {}, hover: i32 = -1, candidates: Vec<Rect> = [], index: u64 = 0,
+    visual: Visual = Visual {}, painted: bool = false, font_px: f32 = 13.0, started: f64 = 0.0, grab_ms: f64 = 0.0,
+    /// 0 aperto, 1 scelto, 2 annullato
+    done: i32 = 0, picked: Picked = Picked {},
+}
+
+/// La finestra più in alto sotto il punto, o -1.
+pub fn top_at(windows: [WindowInfo], p: Point) -> i32 {
+    for i in 0..windows.len { if windows[i].r.has(p) { return i.to_i32() } }
+    -1
+}
+/// Le aree sotto il punto, dalla più piccola alla più grande, solo della finestra che si vede lì.
+pub fn areas_at(areas: [ScrollArea], windows: [WindowInfo], p: Point) -> Vec<ScrollArea> {
+    let out: Vec<ScrollArea> = []
+    let i = top_at(windows, p)
+    if i < 0 { return out }
+    for a in areas {
+        if a.window != windows[i.to_u64()].h || !a.r.has(p) { continue }
+        let at: u64 = 0
+        while at < out.len() && out[at].r.w.to_i64() * out[at].r.h.to_i64() <= a.r.w.to_i64() * a.r.h.to_i64() { at += 1 }
+        let _ = try out.insert(at, a)
+    }
+    out
+}
+
+fn Overlay.to_screen(o: Overlay, p: Point) -> Point { Point { x: p.x + o.v.x, y: p.y + o.v.y } }
+fn Overlay.to_client(o: Overlay, r: Rect) -> Rect { r.offset(0 - o.v.x, 0 - o.v.y) }
+fn Overlay.hover_area(o: Overlay) -> Option<ScrollArea> { if o.hover_areas.is_empty() { .None } else { .Some(o.hover_areas[o.index % o.hover_areas.len()]) } }
+fn Overlay.hover_rect(o: Overlay) -> Option<Rect> {
+    if o.scroll { return if o.hover_area() is .Some(a) { .Some(o.to_client(a.r)) } else { .None } }
+    if o.hover < 0 { return .None }
+    .Some(o.to_client(if o.candidates.is_empty() { o.windows[o.hover.to_u64()].r } else { o.candidates[o.index] }))
+}
+fn Overlay.update_hover(mut o: Overlay) {
+    let p = o.to_screen(o.mouse)
+    if o.scroll {
+        let under = areas_at(o.areas, o.windows, p)
+        if under != o.hover_areas { o.index = 0 }
+        o.hover_areas = under
+        return
+    }
+    let top = top_at(o.windows, p)
+    if top == o.hover { return }
+    o.hover = top
+    o.candidates = []
+    o.index = 0
+}
+
+/// Prepara l'overlay (senza finestra); `screen` diventa suo.
+pub fn Overlay.new(screen: Dib, v: Rect, move windows: Vec<WindowInfo>, cursor: CursorShot, window_mode: bool, include_cursor: bool, magnifier: bool, ocr: bool, scroll: bool) -> Overlay needs { Win, Gp, Com, Disk, Sys } {
+    let p = cursor_position()
+    let primary = screen_at(Point {})
+    let o = Overlay {
+        v, screen, view: screen.view_bmp(), back: Dib.new(v.w, v.h), black: Dib.new(1, 1), windows, cursor, scroll, searching: scroll,
+        remote: Win.metrics(0x1000) != 0, window_mode: window_mode && !scroll, include_cursor: include_cursor && cursor.img.ok(),
+        show_magnifier: magnifier, ocr: ocr && !scroll, mouse: Point { x: p.x - v.x, y: p.y - v.y },
+        font_px: fclamp(13.0 * primary.h.to_f32() / 1080.0, 13.0, 22.0),
+    }
+    o.update_hover()
+    o.visual = o.compute()
+    o
+}
+pub fn Overlay.free(mut o: Overlay) needs { Win, Gp, Com, Disk, Sys } {
+    o.view.free()
+    o.cursor.img.free()
+    o.screen.free()
+    o.back.free()
+    o.black.free()
+}
+
+fn Overlay.compute(o: Overlay) -> Visual needs { Win, Gp, Com, Disk, Sys } {
+    let frame = if o.dragging { Option<Rect>.Some(o.sel) } else { o.hover_rect() }
+    let dim = o.dragging || o.window_mode || o.scroll
+    let cross: Option<Point> = if !o.dragging && !o.window_mode && !o.scroll && !o.remote { .Some(o.mouse) } else { .None }
+    let mon = o.to_client(screen_at(o.to_screen(o.mouse)))
+    let font = Font.new("Segoe UI", o.font_px, false, false)
+    let fh = font.height()
+    let magnifier = Rect {}
+    if o.show_magnifier && !o.window_mode && (!o.scroll || o.dragging) {
+        let cells = (iclamp(imin(mon.w, mon.h) / 5, 120, 320) / ZOOM) | 1
+        magnifier = place_beside(o.mouse, cells * ZOOM + 2, cells * ZOOM + 2 + fh + 8, mon, 24)
+    }
+    let text = ""
+    let label = Rect {}
+    if frame is .Some(f) && (o.dragging || o.window_mode) { text = "${f.w} × ${f.h}" } else if o.scroll {
+        text = if o.hover_area() is .Some(a) { tf("scroll.pick", ["${a.r.w}", "${a.content}"]) } else if !o.areas.is_empty() { t("scroll.hint") } else { t(if o.searching { "scroll.searching" } else { "scroll.none" }) }
+    }
+    if o.ocr { text = if text.is_empty() { "OCR" } else { "$text  ·  OCR" } }
+    if !text.is_empty() {
+        let dc = Win.get_dc(0)
+        let g = Gfx.dc(dc)
+        let m = g.measure(text, font, 0.0)
+        g.free()
+        let _ = Win.release_dc(0, dc)
+        let w = iceil(m.x) + 12
+        let h = fh + 8
+        let a = frame ?? rect(o.mouse.x, o.mouse.y, 0, 0)
+        let y = a.y - h - 6
+        if y < mon.y { y = a.y + 6 }
+        let x = iclamp(a.x, mon.x, imax(mon.x, mon.right() - w))
+        if frame.is_none() {
+            x = iclamp(o.mouse.x + 24, mon.x, imax(mon.x, mon.right() - w))
+            y = imax(mon.y, o.mouse.y - h - 12)
+        }
+        label = rect(x, y, w, h)
+    }
+    font.free()
+    Visual { frame, dim, cross, magnifier, label, text }
+}
+
+/// Dopo un cambio di stato: ridisegna solo i rettangoli in cui il disegno è cambiato.
+fn Overlay.update(mut o: Overlay, full: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let after = o.compute()
+    let before = std.mem.replace(mut o.visual, move after)
+    if o.h == 0 || !o.painted { return }
+    let dim = o.visual.dim
+    let frame = o.visual.frame
+    if full || before.dim != dim || (dim && before.frame.is_some() != frame.is_some()) {
+        let _ = Win.invalidate(o.h, .None, 0)
+        return
+    }
+    let dirty: Vec<Rect> = []
+    if before.frame != frame {
+        if dim && before.frame is .Some(b) && frame is .Some(a) { difference(b, a, mut dirty) }
+        if before.frame is .Some(b) { border_strips(b, 3, mut dirty) }
+        if frame is .Some(a) { border_strips(a, 3, mut dirty) }
+    }
+    if before.cross != o.visual.cross {
+        for c in [before.cross, o.visual.cross] {
+            if c is .Some(p) {
+                dirty.push(rect(0, p.y, o.v.w, 1))
+                dirty.push(rect(p.x, 0, 1, o.v.h))
+            }
+        }
+    }
+    if before.magnifier != o.visual.magnifier || !o.visual.magnifier.empty() {
+        dirty.push(before.magnifier)
+        dirty.push(o.visual.magnifier)
+    }
+    if before.label != o.visual.label || before.text != o.visual.text {
+        dirty.push(before.label)
+        dirty.push(o.visual.label)
+    }
+    let dc = Win.get_dc(o.h)
+    for r in dirty { o.compose(dc, r) }
+    let _ = Win.release_dc(o.h, dc)
+}
+
+/// Compone un rettangolo nella bitmap di appoggio e lo copia: schermo e oscuramento con GDI, solo gli elementi piccoli con GDI+.
+pub fn Overlay.compose(o: Overlay, target: u64, clip0: Rect) needs { Win, Gp, Com, Disk, Sys } {
+    let clip = clip0.cross(rect(0, 0, o.v.w, o.v.h))
+    if clip.empty() { return }
+    let _ = Win.bitblt(o.back.dc, clip.x, clip.y, clip.w, clip.h, o.screen.dc, clip.x, clip.y, 0x00CC0020)
+    if o.visual.dim {
+        let parts: Vec<Rect> = []
+        outside(clip, o.visual.frame ?? Rect {}, mut parts)
+        for a in parts { let _ = Win.alpha_blend(o.back.dc, a.x, a.y, a.w, a.h, o.black.dc, 0, 0, 1, 1, 110 << 16) }
+    }
+    let g = Gfx.dc(o.back.dc)
+    o.draw_over(g, clip)
+    g.free()
+    let _ = Win.bitblt(target, clip.x, clip.y, clip.w, clip.h, o.back.dc, clip.x, clip.y, 0x00CC0020)
+}
+fn Overlay.draw_over(o: Overlay, g: Gfx, clip: Rect) needs { Win, Gp, Com, Disk, Sys } {
+    g.clip(clip)
+    g.interp(INTERP_NEAREST)
+    g.pixel(PIXEL_NONE)
+    g.smooth(false)
+    if o.include_cursor {
+        let c = o.cursor
+        let at = o.to_client(rect(c.x, c.y, c.img.w(), c.img.ht()))
+        if at.hits(clip) { g.image(c.img, at.f()) }
+    }
+    for a in o.areas {
+        let r = o.to_client(a.r)
+        r.w -= 1
+        r.h -= 1
+        if !r.hits(clip) { continue }
+        // Il contorno si vede solo dove la finestra non è coperta da quelle sopra
+        for w in o.windows {
+            if w.h == a.window { break }
+            g.clip_out(o.to_client(w.r))
+        }
+        g.frame(FRAME_COLOR, r)
+        g.clip(clip)
+    }
+    if o.visual.frame is .Some(f) {
+        // Bordo di 2 px tutto all'esterno: i pixel selezionati restano visibili
+        g.fill(FRAME_COLOR, rect(f.x - 2, f.y - 2, f.w + 4, 2))
+        g.fill(FRAME_COLOR, rect(f.x - 2, f.bottom(), f.w + 4, 2))
+        g.fill(FRAME_COLOR, rect(f.x - 2, f.y, 2, f.h))
+        g.fill(FRAME_COLOR, rect(f.right(), f.y, 2, f.h))
+    }
+    if o.visual.cross is .Some(c) {
+        g.fill(argb(220, 255, 64, 64), rect(0, c.y, o.v.w, 1))
+        g.fill(argb(220, 255, 64, 64), rect(c.x, 0, 1, o.v.h))
+    }
+    let font = Font.new("Segoe UI", o.font_px, false, false)
+    if !o.visual.magnifier.empty() && o.visual.magnifier.hits(clip) { o.draw_magnifier(g, o.visual.magnifier, font) }
+    let l = o.visual.label
+    if !l.empty() && l.hits(clip) {
+        g.fill(LABEL_COLOR, l)
+        g.hint(HINT_CLEARTYPE)
+        g.text_at(o.visual.text, font, WHITE, (l.x + 6).to_f32(), (l.y + 4).to_f32())
+    }
+    font.free()
+}
+fn Overlay.draw_magnifier(o: Overlay, g: Gfx, r: Rect, font: Font) needs { Win, Gp, Com, Disk, Sys } {
+    let side = r.w - 2
+    let cells = side / ZOOM
+    let inner = rect(r.x + 1, r.y + 1, side, side)
+    g.fill(BLACK, r)
+    let src = rect(o.mouse.x - cells / 2, o.mouse.y - cells / 2, cells, cells)
+    let vis = src.cross(rect(0, 0, o.v.w, o.v.h))
+    if !vis.empty() {
+        g.pixel(PIXEL_HALF)
+        g.part_i(o.view, rect(inner.x + (vis.x - src.x) * ZOOM, inner.y + (vis.y - src.y) * ZOOM, vis.w * ZOOM, vis.h * ZOOM), vis)
+        g.pixel(PIXEL_NONE)
+    }
+    let pen = Pen.new(argb(50, 128, 128, 128), 1.0)
+    let f = inner.f()
+    for i in 1..cells {
+        let d = (i * ZOOM).to_f32()
+        g.line(pen, pt(f.x + d, f.y), pt(f.x + d, f.bottom() - 1.0))
+        g.line(pen, pt(f.x, f.y + d), pt(f.right() - 1.0, f.y + d))
+    }
+    pen.free()
+    let c = rect(inner.x + cells / 2 * ZOOM, inner.y + cells / 2 * ZOOM, ZOOM, ZOOM)
+    g.frame(BLACK, rect(c.x - 1, c.y - 1, ZOOM + 1, ZOOM + 1))
+    g.frame(WHITE, rect(c.x, c.y, ZOOM - 1, ZOOM - 1))
+    let px = if rect(0, 0, o.v.w, o.v.h).has(o.mouse) { o.view.pixel(o.mouse.x, o.mouse.y) | 0xFF000000 } else { BLACK }
+    let foot = rect(r.x, inner.bottom() + 1, r.w, r.bottom() - inner.bottom() - 1)
+    g.fill(argb(235, 32, 32, 32), foot)
+    g.fill(px, rect(foot.x + 5, foot.y + 4, foot.h - 8, foot.h - 8))
+    let s = o.to_screen(o.mouse)
+    g.hint(HINT_CLEARTYPE)
+    g.text_at("${s.x}, ${s.y}   #${hex2(red_of(px))}${hex2(green_of(px))}${hex2(blue_of(px))}", font, WHITE, (foot.x + foot.h).to_f32(), (foot.y + 3).to_f32())
+    g.frame(WHITE, rect(r.x, r.y, r.w - 1, r.h - 1))
+}
+/// Esegue una volta calcolo e disegno, senza mostrare la finestra.
+pub fn Overlay.prewarm(mut o: Overlay) needs { Win, Gp, Com, Disk, Sys } {
+    let d = Dib.new(o.v.w, o.v.h)
+    let all = rect(0, 0, o.v.w, o.v.h)
+    o.compose(d.dc, all)
+    o.dragging = true
+    o.sel = rect(8, 8, 24, 24)
+    o.visual = o.compute()
+    o.compose(d.dc, all)
+    d.free()
+}
+
+// ---- mouse e tastiera -----------------------------------------------------------------------
+
+fn Overlay.move_to(mut o: Overlay, p0: Point) needs { Win, Gp, Com, Disk, Sys } {
+    let p = p0
+    if o.pressed && !o.dragging && (iabs(p.x - o.down.x) > DRAG_THRESHOLD || iabs(p.y - o.down.y) > DRAG_THRESHOLD) {
+        o.dragging = true
+        o.anchor = o.down
+    }
+    if o.dragging && key_down(0x10) {
+        let from = o.shift_from ?? o.mouse
+        o.shift_from = .Some(from)
+        p = lock_axis(from, p)
+    } else { o.shift_from = .None }
+    if p == o.mouse && !o.dragging { return }
+    o.mouse = p
+    if o.dragging { o.sel = from_points(o.anchor, p).cross(rect(0, 0, o.v.w, o.v.h)) } else { o.update_hover() }
+    o.update(false)
+}
+fn Overlay.cancel_drag(mut o: Overlay) needs { Win, Gp, Com, Disk, Sys } {
+    o.dragging = false
+    o.pressed = false
+    o.shift_from = .None
+    o.update_hover()
+    o.update(true)
+}
+fn Overlay.finish_window(mut o: Overlay) {
+    if o.hover_rect() is .Some(r) {
+        let w = if o.hover >= 0 { o.windows[o.hover.to_u64()].h } else { 0 }
+        o.finish(r, w)
+    }
+}
+fn Overlay.finish(mut o: Overlay, r: Rect, window: u64) {
+    if r.empty() { return }
+    let s = r.offset(o.v.x, o.v.y)
+    let area: Option<ScrollArea> = .None
+    if o.scroll {
+        // Trascinando dentro un'area che scorre si usa quella per muovere il contenuto, senza tornare all'inizio
+        if o.dragging {
+            for a in areas_at(o.areas, o.windows, Point { x: s.x + s.w / 2, y: s.y + s.h / 2 }) { if area.is_none() && a.r.covers(s) { area = .Some(a) } }
+        } else { area = o.hover_area() }
+    }
+    o.picked = Picked { r: s, window, cursor: o.include_cursor, ocr: o.ocr, area, whole: area.is_some() && !o.dragging }
+    o.done = 1
+}
+fn push_mouse(dx: i32, dy: i32) needs { Win } {
+    let p = cursor_position()
+    let _ = Win.set_cursor_pos(p.x + dx, p.y + dy)
+}
+fn Overlay.key(mut o: Overlay, k: i32) -> bool needs { Win, Gp, Com, Disk, Sys } {
+    let step: i32 = if key_down(0x11) { 10 } else { 1 }
+    let shift = key_down(0x10)
+    match k {
+        0x1B => o.done = 2
+        0x25 => push_mouse(0 - step, 0)
+        0x27 => push_mouse(step, 0)
+        0x26 => push_mouse(0, 0 - step)
+        0x28 => push_mouse(0, step)
+        0x20 => {
+            if !o.scroll {
+                o.window_mode = !o.window_mode
+                o.cancel_drag()
+            }
+        }
+        0x0D => {
+            if o.dragging {
+                let r = o.sel
+                o.finish(r, 0)
+            } else if o.window_mode || o.hover_area().is_some() { o.finish_window() } else {
+                // Selezione da tastiera: Invio fissa il primo angolo, le frecce spostano, Invio conferma
+                o.dragging = true
+                o.anchor = o.mouse
+                o.sel = from_points(o.mouse, o.mouse)
+                o.update(true)
+            }
+        }
+        0x09 => {
+            if o.scroll {
+                let n = o.hover_areas.len()
+                if !o.dragging && n >= 2 {
+                    o.index = (o.index + (if shift { n - 1 } else { 1 })) % n
+                    o.update(false)
+                }
+            } else if o.hover >= 0 && !o.dragging {
+                if o.candidates.is_empty() { o.candidates = o.windows[o.hover.to_u64()].candidates(o.to_screen(o.mouse)) }
+                let n = o.candidates.len()
+                o.index = (o.index + (if shift { n - 1 } else { 1 })) % n
+                o.update(false)
+            }
+        }
+        0x4D => {
+            o.include_cursor = !o.include_cursor && o.cursor.img.ok()
+            o.update(true)
+        }
+        0x5A => {
+            o.show_magnifier = !o.show_magnifier
+            o.update(true)
+        }
+        0x54 => {
+            if !o.scroll {
+                o.ocr = !o.ocr
+                o.update(true)
+            }
+        }
+        _ => return false
+    }
+    true
+}
+/// L'elenco aggiornato delle aree che scorrono: la scelta fatta con Tab resta.
+pub fn Overlay.set_areas(mut o: Overlay, move areas: Vec<ScrollArea>, searching: bool) needs { Win, Gp, Com, Disk, Sys } {
+    let chosen = o.hover_area()
+    o.areas = areas
+    o.searching = searching
+    o.update_hover()
+    o.index = 0
+    if chosen is .Some(c) { for i in 0..o.hover_areas.len() { if o.hover_areas[i].r == c.r { o.index = i } } }
+    o.update(true)
+}
+pub fn lo_word(l: i64) -> i32 { (l & 0xFFFF).to_i32() }
+pub fn mouse_point(l: i64) -> Point {
+    let x = (l & 0xFFFF).to_i32()
+    let y = ((l >> 16) & 0xFFFF).to_i32()
+    Point { x: if x >= 0x8000 { x - 0x10000 } else { x }, y: if y >= 0x8000 { y - 0x10000 } else { y } }
+}
+pub fn Overlay.msg(mut o: Overlay, m: u32, w: u64, l: i64) -> Option<i64> needs { Win, Gp, Com, Disk, Sys } {
+    match m {
+        0x0F => {
+            let p = PAINT {}
+            let dc = Win.begin_paint(o.h, mut p)
+            o.compose(dc, p.rc.rect())
+            let _ = Win.end_paint(o.h, p)
+            if !o.painted {
+                o.painted = true
+                let ms = iround((now_ms() - o.started).to_f32())
+                log_info("Overlay visibile in $ms ms (cattura schermo ${iround(o.grab_ms.to_f32())} ms, ${o.windows.len()} finestre)")
+            }
+        }
+        0x14 => return .Some(1)
+        0x20 => {
+            let _ = Win.set_cursor(Win.load_cursor(0, 32515))
+            return .Some(1)
+        }
+        0x200 => o.move_to(mouse_point(l))
+        0x201 => {
+            o.pressed = true
+            o.down = mouse_point(l)
+        }
+        0x202 => {
+            // Dopo un trascinamento annullato con il tasto destro, il rilascio del sinistro non deve catturare nulla
+            if o.pressed {
+                o.pressed = false
+                if o.dragging {
+                    let r = o.sel
+                    o.finish(r, 0)
+                } else { o.finish_window() }
+            }
+        }
+        0x204 => if o.dragging { o.cancel_drag() } else { o.done = 2 }
+        0x100 => { let _ = o.key(w.to_i32()) }
+        0x10 => o.done = 2
+        0x2E0 => return .Some(0)
+        _ => return .None
+    }
+    .Some(0)
+}
+
+test "overlay picks windows, drags and repaints only what changed" {
+    provide { std.Unsafe, Win, Gp, Com, Disk, Sys } {
+        assert gdiplus_start()
+        let v = rect(0, 0, 400, 300)
+        let s = Dib.new(400, 300)
+        let g = Gfx.dc(s.dc)
+        g.clear(rgb(200, 200, 200))
+        g.free()
+        let o = Overlay.new(s, v, [WindowInfo { h: 7, r: rect(10, 10, 100, 80), title: "a" }, WindowInfo { h: 8, r: rect(0, 0, 400, 300), title: "b" }], CursorShot {}, false, false, false, false, false)
+        o.move_to(Point { x: 20, y: 20 })
+        assert o.hover == 0 && o.hover_rect() == .Some(rect(10, 10, 100, 80))
+        assert !o.visual.dim
+        o.window_mode = true
+        o.update(false)
+        assert o.visual.dim && o.visual.text == "100 × 80"
+        let d = Dib.new(400, 300)
+        o.compose(d.dc, v)
+        let b = d.view_bmp()
+        assert b.pixel(50, 50) & 0xFFFFFF == 0xC8C8C8
+        // 200 oscurato di 110/255
+        assert red_of(b.pixel(300, 200)) == 114
+        assert b.pixel(9, 50) & 0xFFFFFF == 0x60CDFF
+        o.window_mode = false
+        let _ = o.msg(0x201, 0, (30 << 16) | 30)
+        o.move_to(Point { x: 79, y: 69 })
+        assert o.dragging && o.sel == rect(30, 30, 50, 40)
+        let _ = o.msg(0x202, 0, 0)
+        assert o.done == 1 && o.picked.r == rect(30, 30, 50, 40) && o.picked.window == 0
+        b.free()
+        d.free()
+        o.free()
+        let areas = [ScrollArea { window: 8, r: rect(0, 0, 300, 300), content: 900 }, ScrollArea { window: 8, r: rect(120, 100, 100, 100), content: 400 }]
+        let wins: Vec<WindowInfo> = [WindowInfo { h: 7, r: rect(10, 10, 100, 80), title: "a" }, WindowInfo { h: 8, r: rect(0, 0, 400, 300), title: "b" }]
+        let at = areas_at(areas, wins, Point { x: 130, y: 110 })
+        assert at.len() == 2 && at[0].content == 400 && areas_at(areas, wins, Point { x: 20, y: 20 }).is_empty()
+    }
+}

@@ -1,0 +1,218 @@
+/// Lettura e scrittura delle immagini: PNG, JPEG, BMP, GIF e TIFF con i codec di GDI+, PDF scritto a mano.
+namespace snap
+
+/// Limiti di un'immagine da aprire: lato e area (250 milioni di pixel sono circa 1 GB in memoria).
+pub const MAX_SIDE: i32 = 30000
+pub const MAX_PIXELS: i64 = 250000000
+pub const MAX_STREAM: u64 = 268435456
+
+pub fn size_ok(w: i32, h: i32) -> bool { w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && w.to_i64() * h.to_i64() <= MAX_PIXELS }
+
+/// Un'immagine dal contenuto di un file, copiata a 32 bit: il file non resta bloccato.
+pub fn load_image(data: [u8]) -> Option<Bmp> needs { Win, Gp } {
+    if data.len == 0 || data.len > 0x7FFFFFFF { return .None }
+    let s = Gp.mem_stream(data, data.len.to_u32())
+    if s == 0 { return .None }
+    let src = 0u64
+    let hr = Gp.bmp_stream(s, mut src)
+    let out: Option<Bmp> = .None
+    if hr == 0 && src != 0 {
+        let b = Bmp { h: src }
+        if size_ok(b.w(), b.ht()) { out = .Some(to_argb(b)) }
+        b.free()
+    }
+    Gp.stream_release(mut s)
+    out
+}
+pub fn load_image_file(path: str) -> Option<Bmp> needs { Win, Gp, Disk } {
+    let .Some(d) = read_file(path) else { return .None }
+    load_image(d)
+}
+pub fn to_argb(src: Bmp) -> Bmp needs { Gp } {
+    let w = src.w()
+    let h = src.ht()
+    let out = Bmp.new(w, h)
+    let g = Gfx.of(out)
+    g.image(src, rect(0, 0, w, h).f())
+    g.free()
+    out
+}
+/// Copia senza trasparenza, sopra un colore di sfondo (24 bit).
+pub fn flatten(src: Bmp, background: u32) -> Bmp needs { Gp } {
+    let b = 0u64
+    let _ = Gp.bmp(src.w(), src.ht(), 0, 0x21808, 0, mut b)
+    let g = Gfx.of(Bmp { h: b })
+    g.clear(background)
+    g.image(src, rect(0, 0, src.w(), src.ht()).f())
+    g.free()
+    Bmp { h: b }
+}
+
+pub fn image_formats() -> Vec<str> { ["png", "jpg", "bmp", "gif", "tiff", "pdf"] }
+pub fn normalize_format(f0: str) -> str {
+    let f = std.text.ascii_lower_str(f0.trim())
+    if f.starts_with(".") { f = f[1..f.len()].clone() }
+    match f { "jpeg" => "jpg", "tif" => "tiff", "png" | "jpg" | "bmp" | "gif" | "tiff" | "pdf" => f.clone(), _ => "png" }
+}
+pub fn extension(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let b = path.byte(i)
+        if b == 46 { return std.text.ascii_lower_str(path[i..path.len()].clone()) }
+        if b == 92 || b == 47 { return "" }
+    }
+    ""
+}
+pub fn is_image_file(path: str) -> bool { match extension(path) { ".png" | ".jpg" | ".jpeg" | ".bmp" | ".gif" | ".tif" | ".tiff" => true, _ => false } }
+
+fn encode_with(b: Bmp, clsid: u32, params: u64) -> Option<Vec<u8>> needs { Win, Gp } {
+    let s = 0u64
+    if Gp.new_stream(0, 1, mut s) < 0 { return .None }
+    let out: Option<Vec<u8>> = .None
+    if Gp.image_save(b.h, s, guid(clsid, 0x11D31A04, 0x0000739A, 0x2EF31EF8), params) == 0 {
+        let n = 0u64
+        let h = 0u64
+        if Gp.stream_size(s, mut n) >= 0 && Gp.stream_handle(s, mut h) >= 0 {
+            let p = Gp.global_lock(h)
+            let v: Vec<u8> = Vec.filled(n, 0)
+            if p != 0 && n > 0 {
+                let _ = Win.peek8(mut v, p, n)
+                out = .Some(move v)
+            }
+            let _ = Gp.global_unlock(h)
+        }
+    }
+    Gp.stream_release(mut s)
+    out
+}
+pub fn encode_png(b: Bmp) -> Option<Vec<u8>> needs { Win, Gp } { encode_with(b, 0x557CF406, 0) }
+fn encode_jpeg(b: Bmp, quality: i32) -> Option<Vec<u8>> needs { Win, Gp } {
+    let flat = flatten(b, WHITE)
+    // EncoderParameters: numero, poi GUID di Quality, quanti valori, tipo (4 = long) e puntatore al valore
+    let value = Win.malloc(8)
+    let _ = Win.poke32(value, [iclamp(quality, 1, 100).to_u32(), 0], 8)
+    let p = Win.malloc(40)
+    let low = (value & 0xFFFFFFFF).to_u32()
+    let _ = Win.poke32(p, [1, 0, 0x1D5BE4B5, 0x452DFA4A, 0xB35DDD9C, 0xEBE70551, 1, 4, low, (value >> 32).to_u32()], 40)
+    let out = encode_with(flat, 0x557CF401, p)
+    Win.free(p)
+    Win.free(value)
+    flat.free()
+    out
+}
+/// Il contenuto del file nel formato dato (uno di `image_formats`).
+pub fn encode_image(b: Bmp, format: str, quality: i32) -> Option<Vec<u8>> needs { Win, Gp } {
+    match format {
+        "jpg" => encode_jpeg(b, quality),
+        "bmp" => {
+            let flat = flatten(b, WHITE)
+            let out = encode_with(flat, 0x557CF400, 0)
+            flat.free()
+            out
+        }
+        "gif" => encode_with(b, 0x557CF402, 0),
+        "tiff" => encode_with(b, 0x557CF405, 0),
+        "pdf" => .Some(encode_pdf(b)),
+        _ => encode_png(b),
+    }
+}
+
+// ---- PDF ------------------------------------------------------------------------------------
+
+/// Numero di centesimi/millesimi di punto come lo scrive .NET col formato "0.###".
+fn points(px: i32) -> str {
+    let m = px.to_i64() * 750
+    let whole = m / 1000
+    let rest = m % 1000
+    if rest == 0 { return "$whole" }
+    let d = "${rest + 1000}"
+    let e: u64 = 4
+    while d.byte(e - 1) == 48 { e -= 1 }
+    "$whole.${d[1..e]}"
+}
+struct Pdf { out: std.bytes.Bytes, offsets: Vec<u64> = [] }
+fn Pdf.begin(mut p: Pdf) {
+    p.offsets.push(p.out.len())
+    p.out.push_str("${p.offsets.len()} 0 obj\n")
+}
+fn Pdf.object(mut p: Pdf, body: str) {
+    p.begin()
+    p.out.push_str("$body\nendobj\n")
+}
+fn Pdf.stream(mut p: Pdf, dict: str, data: [u8]) {
+    p.begin()
+    p.out.push_str("$dict\nstream\n")
+    p.out.push_bytes(data)
+    p.out.push_str("\nendstream\nendobj\n")
+}
+fn pad10(n: u64) -> str {
+    let s = "$n"
+    while s.len() < 10 { s = "0$s" }
+    s
+}
+/// PDF 1.4 di una sola pagina grande quanto l'immagine (96 DPI: 1 px = 0,75 pt); la trasparenza diventa bianca.
+pub fn encode_pdf(b: Bmp) -> Vec<u8> needs { Win, Gp } {
+    let w = b.w()
+    let h = b.ht()
+    let flat = flatten(b, WHITE)
+    let raw: Vec<u8> = Vec.with_capacity<u8>((w * h * 3).to_u64())
+    for c in flat.pixels() {
+        raw.push(red_of(c).to_u8())
+        raw.push(green_of(c).to_u8())
+        raw.push(blue_of(c).to_u8())
+    }
+    flat.free()
+    let pixels = zlib_pack(raw)
+    let pw = points(w)
+    let ph = points(h)
+    let content = "q $pw 0 0 $ph 0 0 cm /Im0 Do Q\n"
+    let p = Pdf { out: std.bytes.Bytes.new() }
+    p.out.push_str("%PDF-1.4\n")
+    // Byte oltre 127: dicono ai programmi che il file è binario
+    p.out.push_bytes([37, 0xE2, 0xE3, 0xCF, 0xD3, 10])
+    p.object("<< /Type /Catalog /Pages 2 0 R >>")
+    p.object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    p.object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pw $ph] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>")
+    p.stream("<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${pixels.len()} >>", pixels)
+    p.stream("<< /Length ${content.len()} >>", std.bytes.of_str(content))
+    let xref = p.out.len()
+    let n = p.offsets.len() + 1
+    p.out.push_str("xref\n0 $n\n0000000000 65535 f \n")
+    for o in p.offsets { p.out.push_str("${pad10(o)} 00000 n \n") }
+    p.out.push_str("trailer\n<< /Size $n /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move p.out)
+}
+
+// ---- zlib e pezzi del PNG -------------------------------------------------------------------
+
+pub fn zlib_pack(data: [u8]) -> Vec<u8> { std.compress.deflate.deflate_zlib_level(data, 6) }
+/// None se i dati sono rovinati o più lunghi del limite.
+pub fn zlib_unpack(data: [u8], limit: u64) -> Option<Vec<u8>> {
+    let r = std.compress.deflate.inflate_zlib(data, std.compress.deflate.Options { max_out: limit }) catch { _ => return .None }
+    .Some(r)
+}
+
+test "images survive every lossless format" {
+    provide { Win, Gp } {
+        assert gdiplus_start()
+        let a = gradient(33, 21)
+        for f in ["png", "bmp", "tiff"] {
+            let .Some(d) = encode_image(a, f, 80) else { assert false
+                return }
+            let .Some(b) = load_image(d) else { assert false
+                return }
+            assert b.w() == 33 && b.pixels() == a.pixels()
+        }
+        let .Some(j) = encode_image(a, "jpg", 80) else { assert false
+            return }
+        assert j[0] == 0xFF && j[1] == 0xD8
+        assert encode_image(a, "gif", 80).is_some()
+        let pdf = encode_pdf(a)
+        assert pdf[0] == 37 && pdf.len() > 500
+        assert load_image([1, 2, 3]).is_none()
+        assert normalize_format(".JPEG") == "jpg" && normalize_format("xyz") == "png"
+        assert extension("C:\\a.b\\c") == "" && is_image_file("x.PNG")
+        assert points(33) == "24.75" && points(4) == "3" && !size_ok(30001, 1)
+    }
+}

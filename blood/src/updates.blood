@@ -1,0 +1,245 @@
+/// Controllo degli aggiornamenti: la release "blood-v" più recente del repository di SnapEight su GitHub, senza inviare dati personali. L'installer si avvia
+/// solo se la sua firma ECDSA corrisponde alla chiave qui sotto.
+namespace snap
+
+const UPDATE_REPO: str = "baleight/SnapEight"
+/// Nello stesso repository ci sono le release in C# ("v") e quelle per Linux ("linux-v"): qui contano solo queste.
+const TAG_PREFIX: str = "blood-v"
+const INSTALLER_NAME: str = "SnapBlood-Setup"
+const MAX_INSTALLER: u64 = 314572800
+/// La stessa chiave pubblica che firma gli installer di SnapEight; la privata è fuori dal repository.
+pub const UPDATE_KEY: str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAk3f5X4XPr3MJVzcZbSd3kSbgZOFzJiDUSjoh+dDhkHneaTMgFNsp2qcRCLisDGsQYFvNdgmWGqECGeNbxVd0Q=="
+
+@derive(std.Json) pub struct ReleaseFile { name: str = "", browser_download_url: str = "" }
+@derive(std.Json) pub struct Release { tag_name: str = "", assets: Vec<ReleaseFile> = [] }
+/// Una versione nuova: numero, installer e firma; `version` vuoto se non c'è.
+pub struct Update { version: str = "", installer: str = "", signature: str = "" }
+
+/// Tre numeri da "v0.1.15"; .None se non è una versione.
+pub fn parse_version(s0: str) -> Option<(i32, i32, i32)> {
+    let s = if s0.starts_with("v") || s0.starts_with("V") { s0[1..s0.len()].clone() } else { s0.clone() }
+    let n: Vec<i32> = []
+    for p in s.split(".") {
+        if p.is_empty() || p.len() > 8 { return .None }
+        let v: i32 = 0
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if b < 48 || b > 57 { return .None }
+            v = v * 10 + (b - 48).to_i32()
+        }
+        n.push(v)
+    }
+    if n.len() < 2 || n.len() > 4 { return .None }
+    .Some((n[0], n[1], if n.len() > 2 { n[2] } else { 0 }))
+}
+fn newer(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool { if a.0 != b.0 { a.0 > b.0 } else if a.1 != b.1 { a.1 > b.1 } else { a.2 > b.2 } }
+/// L'installer della release e la sua firma, scaricabili solo da questo repository.
+fn find_update(r: Release, now: str) -> Update needs { Win, Disk } {
+    if !r.tag_name.starts_with(TAG_PREFIX) { return Update {} }
+    let v = parse_version(r.tag_name[TAG_PREFIX.len()..r.tag_name.len()]) ?? return Update {}
+    let mine = parse_version(now) ?? return Update {}
+    if !newer(v, mine) { return Update {} }
+    let version = "${v.0}.${v.1}.${v.2}"
+    let prefix = "https://github.com/$UPDATE_REPO/releases/download/"
+    for a in r.assets {
+        let n = lower(a.name)
+        if !n.starts_with(lower(INSTALLER_NAME)) || !n.ends_with(".exe") || !a.browser_download_url.starts_with(prefix) { continue }
+        for s in r.assets {
+            if lower(s.name) == "$n.sig" && s.browser_download_url.starts_with(prefix) { return Update { version, installer: a.browser_download_url.clone(), signature: s.browser_download_url.clone() } }
+        }
+        log_warn("Aggiornamento $version senza firma: ignorato")
+        return Update {}
+    }
+    Update {}
+}
+/// La più recente tra le release dell'elenco; quelle senza installer firmato non contano.
+fn newest_update(list: [Release], now: str) -> Update needs { Win, Disk } {
+    let best = Update {}
+    let from = now.clone()
+    for r in list {
+        let u = find_update(r, from)
+        if u.version.is_empty() { continue }
+        from = u.version.clone()
+        best = u
+    }
+    best
+}
+const GITHUB_HEADERS: str = "Accept: application/vnd.github+json"
+/// J_UPDATE: `list` diventa [versione, installer, firma], o resta vuota se non c'è niente di nuovo.
+pub fn run_update_check(mut j: Job) needs { Win, Com, Disk } {
+    let got = fetch("https://api.github.com/repos/$UPDATE_REPO/releases?per_page=50", GITHUB_HEADERS, 4194304, Progress {})
+    // 404: il repository non c'è più o è privato
+    if got.status == 404 {
+        j.ok = true
+        return
+    }
+    j.text = got.error.clone()
+    if !j.text.is_empty() { return }
+    let r = std.json.decode_bytes<Vec<Release>>(got.data) catch { _ => {
+        j.text = "risposta non valida"
+        return
+    } }
+    j.ok = true
+    let u = newest_update(r, VERSION)
+    if !u.version.is_empty() { j.list = [u.version, u.installer, u.signature] }
+}
+/// J_INSTALL: scarica installer e firma in una cartella nuova, verifica la firma e solo allora avvia l'installer.
+pub fn run_install(mut j: Job) needs { Win, Com, Disk, Sys } {
+    let root = join_path(data_folder(), "Updates")
+    clean_downloads(root)
+    let sig = fetch(j.list[2], "", 1024, Progress {})
+    let exe = if sig.error.is_empty() { fetch(j.list[1], "", MAX_INSTALLER, Progress {}) } else { Fetched { error: sig.error.clone() } }
+    if !exe.error.is_empty() {
+        j.text = tf("update.failed", [exe.error.clone()])
+        log_error("Aggiornamento non riuscito: ${exe.error}")
+        return
+    }
+    // La firma si verifica sui byte scaricati, prima ancora di scriverli
+    if !verify_signature(exe.data, sig.data, UPDATE_KEY) {
+        log_error("Firma dell'aggiornamento ${j.list[0]} non valida: installer buttato, non avviato")
+        j.text = t("update.badSignature")
+        return
+    }
+    let dir = join_path(root, random_name())
+    let path = join_path(dir, "$INSTALLER_NAME-${j.list[0]}.exe")
+    if !make_dirs(dir) || !write_file(path, exe.data) {
+        j.text = tf("update.failed", [path])
+        return
+    }
+    log_info("Installer scaricato e firma verificata: $path")
+    let args = Win.wcsdup(wide("/SILENT"))
+    j.ok = Win.shell_execute(0, wide("open"), wide(path), args, 0, 1) > 32
+    Win.free(args)
+    if !j.ok { j.text = tf("update.failed", [path]) }
+}
+fn random_name() -> str needs { Win } {
+    let g = Guid { a: 0, b: 0, c: 0, d: 0 }
+    let _ = Win.new_guid(mut g)
+    let b: Vec<u8> = []
+    for v in [g.a, g.b, g.c, g.d] { push_le32(mut b, v) }
+    hex_text(b)
+}
+/// Cancella i download precedenti: solo le cartelle create da questo programma (32 cifre esadecimali) coi loro installer.
+fn clean_downloads(root: str) needs { Disk } {
+    for d in list_folders(root) {
+        if d.len() != 32 { continue }
+        let dir = join_path(root, d)
+        for f in list_files(dir) { if f.name.starts_with(INSTALLER_NAME) { let _ = delete_file(f.path) } }
+        let _ = Disk.remove_dir(wide(dir))
+    }
+}
+
+// ---- quando controllare ----------------------------------------------------------------------------------------------
+
+/// Oggi in giorni, per il controllo una volta al giorno; l'ora si salva come fa SnapEight (ISO 8601, universale).
+pub fn iso_ticks(s: str) -> u64 needs { Disk } {
+    if s.len() < 19 { return 0 }
+    let n: Vec<u16> = []
+    for p in [(0u64, 4u64), (5, 7), (8, 10), (11, 13), (14, 16), (17, 19)] {
+        let v: u16 = 0
+        for i in p.0..p.1 {
+            let b = s.byte(i)
+            if b < 48 || b > 57 { return 0 }
+            v = v * 10 + (b - 48).to_u16()
+        }
+        n.push(v)
+    }
+    let f = FileTime {}
+    if Disk.from_system(SystemTime { year: n[0], month: n[1], day: n[2], hour: n[3], minute: n[4], second: n[5] }, mut f) == 0 { return 0 }
+    f.lo.to_u64() | (f.hi.to_u64() << 32)
+}
+pub fn iso_now() -> str needs { Disk } {
+    let n = now_ticks()
+    let s = SystemTime {}
+    let _ = Disk.to_system(FileTime { lo: (n & 0xFFFFFFFF).to_u32(), hi: (n >> 32).to_u32() }, mut s)
+    "${pad(s.year.to_u64(), 4)}-${pad(s.month.to_u64(), 2)}-${pad(s.day.to_u64(), 2)}T${pad(s.hour.to_u64(), 2)}:${pad(s.minute.to_u64(), 2)}:${pad(s.second.to_u64(), 2)}Z"
+}
+pub fn update_due(c: Config) -> bool needs { Disk, Sys } {
+    if is_store() || !c.s.check_for_updates { return false }
+    let last = iso_ticks(c.s.last_update_check)
+    last == 0 || now_ticks() >= last + TICKS_PER_DAY
+}
+/// `asked`: dalle impostazioni, dove una versione nuova si scarica subito; altrimenti un avviso dal tray.
+pub fn App.check_updates(mut a: App, asked: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if asked && !a.prefs.is_empty() {
+        if a.prefs[0].about_busy { return }
+        a.prefs[0].about_busy = true
+        a.prefs[0].about = t("about.checking")
+    }
+    let _ = start_job(Job { kind: J_UPDATE, hwnd: a.main, n: if asked { 1 } else { 0 } })
+}
+fn App.about_say(mut a: App, text: str, busy: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.prefs.is_empty() { return }
+    a.prefs[0].about = text.clone()
+    a.prefs[0].about_busy = busy
+    a.prefs[0].build()
+}
+pub fn App.update_checked(mut a: App, move j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    let asked = j.n == 1
+    if !j.ok {
+        log_warn("Controllo aggiornamenti non riuscito: ${j.text}")
+        if asked { a.about_say(t("about.checkFailed"), false) }
+        return
+    }
+    if !asked {
+        a.cfg.s.last_update_check = iso_now()
+        a.cfg.save()
+    }
+    if j.list.is_empty() {
+        log_info("Aggiornamenti: nessuna versione nuova")
+        if asked { a.about_say(t("about.upToDate"), false) }
+        return
+    }
+    log_info("Aggiornamenti: disponibile la versione ${j.list[0]}")
+    a.update = j.list.clone()
+    if asked {
+        a.about_say(tf("about.downloading", [j.list[0].clone()]), true)
+        a.install_update(true)
+    } else {
+        a.balloon(t("update.title"), tf("update.available", [j.list[0].clone()]), false)
+        a.balloon = BALLOON_UPDATE
+    }
+}
+pub fn App.install_update(mut a: App, asked: bool) needs { Win, Gp, Com, Disk, Sys } {
+    if a.update.len() != 3 || is_store() { return }
+    if !asked { a.balloon(t("update.title"), t("update.downloading"), false) }
+    let _ = start_job(Job { kind: J_INSTALL, hwnd: a.main, list: a.update.clone(), n: if asked { 1 } else { 0 } })
+}
+pub fn App.update_installed(mut a: App, move j: Job) needs { Win, Gp, Com, Disk, Sys } {
+    if j.ok {
+        a.about_say(t("about.installing"), true)
+        a.execute(C_EXIT, "")
+        return
+    }
+    if j.n == 1 { a.about_say(j.text, false) } else { a.balloon(t("update.title"), j.text, true) }
+}
+
+const TEST_KEY: str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEe+kDwUhYPpG1mYZtxOOaKCygxqkbubAS5tX9LOJTrOOSgF99nHWh9Wd5Zm30kVl1YNVsaEiNCclpfC7+cAUpXw=="
+const TEST_SIGNATURE: str = "g1IeggKKuaqEhtByxDOWTqJxtAIb+16UX1yaVlqxtHV78GjdbQKOHoWxKOwYR7wEB33dZXol0/YnnxWAxToicw=="
+test "updates" {
+    provide { std.Unsafe, Win, Com, Disk } {
+        assert parse_version("v0.1.15") == .Some((0, 1, 15)) && parse_version("1.2") == .Some((1, 2, 0)) && parse_version("x1").is_none() && parse_version("").is_none()
+        let base = "https://github.com/$UPDATE_REPO/releases/download/blood-v9.0.0/"
+        let exe = ReleaseFile { name: "SnapBlood-Setup-9.0.0.exe", browser_download_url: "${base}SnapBlood-Setup-9.0.0.exe" }
+        let sig = ReleaseFile { name: "SnapBlood-Setup-9.0.0.exe.sig", browser_download_url: "${base}SnapBlood-Setup-9.0.0.exe.sig" }
+        assert find_update(Release { tag_name: "blood-v9.0.0", assets: [exe.clone(), sig.clone()] }, "0.1.15").version == "9.0.0"
+        // Versione non più nuova, firma mancante o indirizzo di un altro repository: niente aggiornamento
+        assert find_update(Release { tag_name: "blood-v0.1.15", assets: [exe.clone(), sig.clone()] }, "0.1.15").version.is_empty()
+        assert find_update(Release { tag_name: "blood-v9.0.0", assets: [exe.clone()] }, "0.1.15").version.is_empty()
+        // Le release in C# e per Linux non c'entrano; tra più release Blood vince la più recente, in qualunque ordine
+        for other in ["v9.0.0", "linux-v9.0.0"] { assert find_update(Release { tag_name: other.clone(), assets: [exe.clone(), sig.clone()] }, "0.1.15").version.is_empty() }
+        let list: Vec<Release> = []
+        for tag in ["v10.0.0", "blood-v8.0.0", "blood-v9.0.0", "blood-v0.2.0"] { list.push(Release { tag_name: tag.clone(), assets: [exe.clone(), sig.clone()] }) }
+        assert newest_update(list, "0.1.15").version == "9.0.0" && newest_update(list, "9.0.0").version.is_empty() && newest_update([], "0.1.15").version.is_empty()
+        let fake = ReleaseFile { name: exe.name.clone(), browser_download_url: "https://example.com/SnapBlood-Setup-9.0.0.exe" }
+        assert find_update(Release { tag_name: "blood-v9.0.0", assets: [fake, sig.clone()] }, "0.1.15").version.is_empty()
+        // Una firma vera fatta con una chiave di prova, e la stessa firma su dati cambiati
+        assert verify_signature(std.bytes.of_str("SnapBlood"), from_base64(TEST_SIGNATURE), TEST_KEY)
+        assert !verify_signature(std.bytes.of_str("SnapBl00d"), from_base64(TEST_SIGNATURE), TEST_KEY)
+        assert !verify_signature(std.bytes.of_str("SnapBlood"), from_base64(TEST_SIGNATURE), UPDATE_KEY)
+        assert !verify_signature(std.bytes.of_str("SnapBlood"), [], TEST_KEY)
+        assert iso_ticks("1601-01-02T00:00:00.0000000Z") == TICKS_PER_DAY && iso_ticks("ieri") == 0
+        let n = iso_ticks(iso_now())
+        assert now_ticks() - n < 30000000
+    }
+}

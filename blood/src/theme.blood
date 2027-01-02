@@ -1,0 +1,91 @@
+/// Tema dell'interfaccia: i grigi delle app di Windows 11 (chiaro e scuro) e l'accento di sistema.
+namespace snap
+
+@derive(Copy, Eq) pub struct Palette {
+    dark: bool = false, background: u32 = 0xFFF3F3F3, bar: u32 = 0xFFF3F3F3, layer: u32 = 0xFFF9F9F9, surface: u32 = 0xFFF9F9F9,
+    card: u32 = 0xFFFBFBFB, field: u32 = 0xFFFFFFFF, border: u32 = 0xFFD6D6D6, line: u32 = 0xFFE5E5E5, text: u32 = 0xFF1B1B1B,
+    muted: u32 = 0xFF5F5F5F, accent: u32 = 0xFF005FB8, accent_text: u32 = 0xFFFFFFFF, canvas: u32 = 0xFFE8E8E8,
+}
+pub fn light_palette() -> Palette { Palette {} }
+pub fn dark_palette() -> Palette {
+    Palette {
+        dark: true, background: 0xFF202020, bar: 0xFF202020, layer: 0xFF272727, surface: 0xFF2C2C2C, card: 0xFF2B2B2B, field: 0xFF2D2D2D,
+        border: 0xFF3F3F3F, line: 0xFF333333, text: 0xFFFFFFFF, muted: 0xFFC5C5C5, accent: 0xFF60CDFF, accent_text: 0xFF000000, canvas: 0xFF1C1C1C,
+    }
+}
+fn mix(a: u32, b: u32, t: f32) -> u32 { iround(a.to_f32() + (b.to_f32() - a.to_f32()) * t).to_u32() }
+pub fn blend(a: u32, b: u32, t: f32) -> u32 { rgb(mix(red_of(a), red_of(b), t), mix(green_of(a), green_of(b), t), mix(blue_of(a), blue_of(b), t)) }
+fn Palette.ink(p: Palette) -> u32 { if p.dark { WHITE } else { BLACK } }
+pub fn Palette.danger(p: Palette) -> u32 { if p.dark { rgb(255, 153, 164) } else { rgb(196, 43, 28) } }
+pub fn Palette.hover(p: Palette) -> u32 { with_alpha(if p.dark { 18 } else { 12 }, p.ink()) }
+pub fn Palette.pressed(p: Palette) -> u32 { with_alpha(if p.dark { 10 } else { 7 }, p.ink()) }
+pub fn Palette.selected_on(p: Palette, back: u32) -> u32 { blend(back, p.ink(), if p.dark { 0.07 } else { 0.055 }) }
+pub fn Palette.hover_on(p: Palette, back: u32) -> u32 { blend(back, p.ink(), if p.dark { 0.07 } else { 0.05 }) }
+pub fn Palette.accent_hover(p: Palette) -> u32 { blend(p.accent, if p.dark { BLACK } else { WHITE }, 0.1) }
+pub fn Palette.accent_pressed(p: Palette) -> u32 { blend(p.accent, if p.dark { BLACK } else { WHITE }, 0.2) }
+
+/// Scuro se forzato, oppure se la modalità è "System" e Windows usa le app scure.
+pub fn is_dark(mode: str, system_light: bool) -> bool { match lower(mode.trim().clone()) { "dark" => true, "light" => false, _ => !system_light } }
+/// L'accento nella sfumatura che le app usano: la seconda più chiara sullo scuro, la prima più scura sul chiaro.
+pub fn accent_from(d: [u8], dark: bool) -> Option<u32> {
+    let i: u64 = if dark { 4 } else { 16 }
+    if d.len < i + 3 { .None } else { .Some(rgb(d[i].to_u32(), d[i + 1].to_u32(), d[i + 2].to_u32())) }
+}
+fn channel(v: u32) -> f64 {
+    let s = v.to_f64() / 255.0
+    if s <= 0.03928 { s / 12.92 } else { std.f64.pow((s + 0.055) / 1.055, 2.4) }
+}
+fn luminance(c: u32) -> f64 { 0.2126 * channel(red_of(c)) + 0.7152 * channel(green_of(c)) + 0.0722 * channel(blue_of(c)) }
+pub fn with_accent(p0: Palette, accent: Option<u32>) -> Palette {
+    let p = p0
+    if accent is .Some(c) {
+        p.accent = c
+        p.accent_text = if luminance(c) > 0.179 { BLACK } else { WHITE }
+    }
+    p
+}
+pub fn resolve_theme(mode: str) -> Palette needs { Sys } {
+    let light = (reg_dword("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme") ?? 1) != 0
+    let dark = is_dark(mode, light)
+    let d = reg_bytes("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent", "AccentPalette") ?? []
+    with_accent(if dark { dark_palette() } else { light_palette() }, accent_from(d, dark))
+}
+/// Barra del titolo dello stesso colore della finestra; `rounded`: pannello senza bordo con gli angoli di Windows 11.
+pub fn style_window(h: u64, p: Palette, rounded: bool) needs { Win } {
+    let _ = Win.dwm_set(h, 20, [if p.dark { 1 } else { 0 }], 4)
+    let _ = Win.dwm_set(h, 35, [colorref(p.background)], 4)
+    if rounded {
+        let _ = Win.dwm_set(h, 33, [2], 4)
+        let _ = Win.dwm_set(h, 34, [colorref(p.border)], 4)
+    }
+}
+pub fn colorref(c: u32) -> u32 { red_of(c) | (green_of(c) << 8) | (blue_of(c) << 16) }
+pub fn fill_round(g: Gfx, c: u32, r: RectF, radius: f32) needs { Gp } {
+    g.smooth(true)
+    let p = Path.rounded(r, radius)
+    g.fill_path(c, p)
+    p.free()
+}
+pub fn draw_round(g: Gfx, c: u32, r: RectF, radius: f32, width: f32) needs { Gp } {
+    g.smooth(true)
+    let p = Path.rounded(r, radius)
+    let pen = Pen.new(c, width)
+    g.stroke(pen, p)
+    pen.free()
+    p.free()
+}
+/// La barretta d'accento che segna la voce selezionata, verticale a sinistra dell'area.
+pub fn accent_bar(g: Gfx, p: Palette, area: RectF, unit: f32, length: f32) needs { Gp } {
+    let h = fmin(length * unit, area.h - 4.0 * unit)
+    fill_round(g, p.accent, rf(area.x, area.y + (area.h - h) / 2.0, 3.0 * unit, h), 1.5 * unit)
+}
+
+test "theme follows windows and picks readable text" {
+    assert is_dark("System", false) && !is_dark("System", true) && is_dark("dark", true) && !is_dark("Light", false)
+    let d: Vec<u8> = []
+    for i in 0..32u32 { d.push((i * 8).to_u8()) }
+    assert accent_from(d, true) == .Some(rgb(32, 40, 48)) && accent_from(d, false) == .Some(rgb(128, 136, 144)) && accent_from([1, 2], true).is_none()
+    assert with_accent(light_palette(), .Some(rgb(255, 220, 0))).accent_text == BLACK
+    assert with_accent(dark_palette(), .Some(rgb(0, 0, 120))).accent_text == WHITE
+    assert blend(BLACK, WHITE, 0.5) == rgb(128, 128, 128)
+}
