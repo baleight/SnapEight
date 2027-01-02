@@ -12,6 +12,12 @@
 <p align="center">
   <a href="https://github.com/baleight/SnapEight/releases/latest"><b>⬇ Scarica l'ultima versione</b></a>
   ·
+  <a href="#installazione">Installazione</a>
+  ·
+  <a href="#sicurezza-e-privacy">Privacy</a>
+  ·
+  <a href="#perché-c-e-non-rust-o-blood">Perché C#</a>
+  ·
   <a href="#english">English</a>
 </p>
 
@@ -21,11 +27,13 @@
 
 **Cattura**
 - Area, finestra, finestra attiva, schermo intero o un singolo monitor; ripeti l'ultima area con un tasto
+- **Cattura a scorrimento**: un clic su una pagina o un elenco e SnapEight lo scorre dall'inizio alla fine, in un'immagine sola
 - Lo schermo si congela all'istante (50–100 ms anche con due monitor), con lente d'ingrandimento e misure in pixel
 - Dopo la cattura l'immagine è già **salvata nella cartella catture e copiata negli appunti**, e si apre lo **Storico Catture**
 
 **Editor**
 - Frecce, linee, forme, mano libera, testo, fumetti, numeri di passo, graffe, timbri ed emoji, evidenziatore, offuscamento, lente, ritaglio
+- **Ritaglio inverso**: toglie una striscia dal centro dell'immagine e unisce le due parti
 - Stili rapidi per ogni strumento, annulla/ripeti illimitato, tela che si allarga quando un oggetto esce dal bordo
 - ✓ / ✗ sull'oggetto appena inserito per confermarlo o toglierlo
 - **Salvataggio automatico** in PNG; gli oggetti restano **modificabili**: riapri il file e cambia il testo di un fumetto o sposta una freccia
@@ -56,7 +64,7 @@
 | `Ctrl+Maiusc+Stamp` | Cattura un'area e riconosce il testo |
 
 Nell'editor: `Ctrl+Invio` copia e chiude, `Ctrl+Maiusc+Invio` salva e chiude, `Ctrl+Z` / `Ctrl+Y` annulla e ripeti.
-Tutti i tasti si cambiano nelle impostazioni. Al primo avvio SnapEight propone di prendere il tasto Stamp, che Windows assegna allo Strumento di cattura.
+Tutti i tasti si cambiano nelle impostazioni, dove puoi darne uno anche alla cattura a scorrimento (altrimenti è nel menu dell'icona). Al primo avvio SnapEight propone di prendere il tasto Stamp, che Windows assegna allo Strumento di cattura.
 
 ## Installazione
 
@@ -80,8 +88,9 @@ sudo pacman -U snapeight-0.1.15-2-x86_64.pkg.tar.zst
 
 ## Sicurezza e privacy
 
-- **Nessun dato inviato:** niente account, niente statistiche d'uso. L'unica richiesta in rete è il controllo degli aggiornamenti
-  (una volta al giorno; si disattiva con `"CheckForUpdates": false` in `settings.json`), che legge la pagina pubblica delle release di questo repository.
+- **Nessun dato inviato:** niente account, niente statistiche d'uso. Il programma usa la rete solo per gli aggiornamenti
+  (un controllo al giorno sulla pagina pubblica delle release; si disattiva con `"CheckForUpdates": false` in `settings.json`) e per scaricare
+  i modelli di PP-OCRv5, se attivi il riconoscimento migliorato.
 - **Aggiornamenti firmati:** ogni installer pubblicato ha una firma ECDSA (`.sig`). SnapEight installa un aggiornamento solo se la firma
   corrisponde alla chiave pubblica incorporata nel programma; un file manomesso o pubblicato da altri non viene mai avviato.
 - **Protezioni locali:** le DLL di sistema si caricano solo da System32, i comandi tra istanze arrivano solo dal tuo utente e mai dalla rete,
@@ -95,24 +104,49 @@ ti risponderò per avere le informazioni in privato.
 Con SnapEight già in esecuzione i comandi vengono passati all'istanza attiva:
 
 ```
-SnapEight.exe --region | --window | --activewindow | --fullscreen | --monitor N|all | --last | --ocr
+SnapEight.exe --region | --window | --activewindow | --fullscreen | --monitor N|all | --last | --scroll | --ocr
 SnapEight.exe --file immagine.png | --clipboard | --history | --settings | --exit
 ```
 
-## Perché C# e non Rust
+## Perché C# e non Rust o Blood
 
-Per capire se Rust sarebbe stato più veloce ho riscritto in Rust la parte in cui la velocità conta di più, l'overlay di selezione
-(cattura dei monitor, finestra a tutto schermo, primo disegno), e ho misurato le due versioni sullo stesso PC con due monitor Full HD.
+SnapEight è scritto in C# con WinForms. Prima di confermare la scelta ho provato due alternative e le ho misurate.
+
+### Rust: la stessa velocità
+
+Ho riscritto in Rust la parte in cui la velocità conta di più, l'overlay di selezione (cattura dei monitor, finestra a tutto schermo,
+primo disegno), e ho misurato le due versioni sullo stesso PC con due monitor Full HD.
 
 <p align="center">
   <img src="docs/overlay-winforms-vs-rust.svg" width="720" alt="Tempo per mostrare l'overlay, mediana in millisecondi. Totale: C# WinForms 61, Rust 54. Cattura dello schermo: 41 e 38. Tutto il resto: 19 e 15.">
 </p>
 
-La differenza è di circa 5 ms su 60 e non si percepisce. Due terzi del tempo sono la copia dello schermo, che è la stessa chiamata di
-Windows (`BitBlt`) in qualunque linguaggio. A parità di velocità, C# con WinForms dà già pronti controlli, finestre di dialogo,
-accessibilità e l'OCR di Windows.
+La differenza è di pochi millisecondi su 60 e non si percepisce. Due terzi del tempo sono la copia dello schermo, che è la stessa chiamata di
+Windows (`BitBlt`) in qualunque linguaggio.
 
 Mediana di 14 comparse consecutive, dal comando alla fine del primo disegno. Il codice della prova è in [`spikes/overlay-rs`](spikes/overlay-rs).
+
+### Blood: più leggero, ma non basta per cambiare
+
+Con [Blood](https://github.com/anomalyco/blood) 0.0.30 la prova è stata più ampia: un clone quasi completo di SnapEight, confrontato con l'originale sullo stesso PC.
+
+| | C# (SnapEight) | Blood (clone) |
+|---|---:|---:|
+| Dimensione del programma | 181 MB | **1,7 MB** |
+| Avvio | 252 ms | **42 ms** |
+| Memoria privata a riposo | 31 MB | **8 MB** |
+| Memoria privata con l'editor aperto | 52 MB | **18 MB** |
+| Dal comando esterno all'overlay visibile | 186 ms | **73 ms** |
+| Apertura dell'editor | 745 ms | **60 ms** |
+
+Mediane di 3 giri alternati (9 comparse per l'overlay). I tempi comprendono l'avvio del comando: per questo non si confrontano con quelli
+della prova in Rust. Con il programma già attivo, l'overlay compare in circa 50–60 ms in entrambe le versioni.
+
+Blood vince su peso, memoria e avvio. Oggi però è in "early pre-alpha": cambia senza garantire la compatibilità e il supporto a Windows è sperimentale.
+
+**SnapEight resterà in C# anche quando uscirà Blood 1.0.** Una versione stabile toglierebbe quei limiti, ma non il costo di ripartire da capo:
+C# con WinForms dà già pronti controlli, finestre di dialogo, accessibilità e accesso all'OCR di Windows, e il codice di oggi ha alle spalle
+test, installer e aggiornamenti firmati. Preferisco dedicare il tempo a migliorare SnapEight.
 
 ## Compilare
 
@@ -141,14 +175,18 @@ I modelli del riconoscimento migliorato sono [PP-OCRv5 di PaddleOCR](https://git
 
 - Capture a region, window, full screen or monitor with global hotkeys (`PrintScreen` and its combinations); the image is saved,
   copied to the clipboard and shown in the capture history right away.
+- Scrolling capture: one click turns a whole page or list into a single image.
 - Annotate with arrows, shapes, text, callouts, step numbers, stamps, highlighter, blur and magnifier. The editor saves automatically to PNG and
   objects stay **editable** when you reopen the file.
 - Offline OCR with the Windows built-in engine: select recognized words right on the image and copy them.
 - Captures live in `Pictures\SnapEight`; those older than 30 days (or the period you choose, or never) go to the Recycle Bin.
 - Light and dark theme, Italian and English UI.
-- **Why C# and not Rust:** I rewrote the selection overlay in Rust and measured both on the same PC: 61 ms (C# WinForms) against 54 ms (Rust)
-  to show it, with two thirds of the time spent in the same Windows screen copy either way. See the chart in the Italian section above.
-- **Privacy and security:** no accounts or telemetry; updates are checked once a day and installed only if the ECDSA signature matches the
+- **Why C# and not Rust or Blood:** I measured both on the same PC. A Rust rewrite of the selection overlay took 54 ms against 61 ms in C#, with
+  two thirds of the time spent in the same Windows screen copy. A near-complete clone in [Blood](https://github.com/anomalyco/blood) 0.0.30 is much
+  lighter (1.7 MB against 181 MB, 8 MB of idle private memory against 31 MB) and starts faster, but Blood is still early pre-alpha.
+  **SnapEight will stay in C# even after Blood 1.0 is released.** Chart and table are in the Italian section above.
+- **Privacy and security:** no accounts or telemetry; the network is used only for updates and, if you enable it, to download the
+  enhanced OCR models. Updates are checked once a day and installed only if the ECDSA signature matches the
   public key built into the app.
 
 [Download the latest release](https://github.com/baleight/SnapEight/releases/latest) · MIT license.
